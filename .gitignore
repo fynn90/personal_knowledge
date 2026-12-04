@@ -221,3 +221,18 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+PRD
+
+# Agent 设计文档（本地评审用，不纳入版本管理）
+agent_docs/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# FastAPI 静态构建产物
+src/klg_agent/api/static/
+
+# import-linter 本地缓存
+.import_linter_cache/

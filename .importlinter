@@ -1,0 +1,50 @@
+[importlinter]
+root_packages =
+    klg_agent
+include_external_packages = True
+
+[importlinter:contract:domain-purity]
+name = domain 不依赖实现与 I/O
+type = forbidden
+source_modules = klg_agent.domain
+forbidden_modules =
+    klg_agent.services
+    klg_agent.storage
+    klg_agent.document
+    klg_agent.rag
+    klg_agent.agent
+    klg_agent.api
+    klg_agent.cli
+    sqlalchemy
+    qdrant_client
+
+[importlinter:contract:services-ports-only]
+name = services 只依赖 core/domain/ports
+type = forbidden
+source_modules = klg_agent.services
+forbidden_modules =
+    klg_agent.storage
+    klg_agent.document
+    klg_agent.rag
+    klg_agent.agent
+    klg_agent.api
+    klg_agent.cli
+    klg_agent.evaluation
+    sqlalchemy
+    qdrant_client
+    pydantic_ai
+    llama_index
+
+[importlinter:contract:adapters-no-app]
+name = 实现模块不得反向依赖应用层
+type = forbidden
+source_modules =
+    klg_agent.storage
+    klg_agent.document
+    klg_agent.rag
+    klg_agent.agent
+    klg_agent.evaluation
+forbidden_modules =
+    klg_agent.services
+    klg_agent.api
+    klg_agent.cli
