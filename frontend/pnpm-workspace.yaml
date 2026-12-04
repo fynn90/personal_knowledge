@@ -1,0 +1,4 @@
+# 允许 esbuild 与 vue-demi 在安装时执行构建脚本（pnpm 10 默认阻止）。
+onlyBuiltDependencies:
+  - esbuild
+  - vue-demi

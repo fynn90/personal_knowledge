@@ -1,2 +1,3 @@
-# personal_knowledge
-个人本地知识库
+# klgAgent
+
+本地优先的个人知识库 Agentic.
