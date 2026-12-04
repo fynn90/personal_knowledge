@@ -236,3 +236,4 @@ src/klg_agent/api/static/
 
 # import-linter 本地缓存
 .import_linter_cache/
+AGENTS.md

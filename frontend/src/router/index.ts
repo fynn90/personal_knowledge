@@ -1,37 +1,17 @@
 /**
- * 前端路由：文档占位页、文档对话占位页与模型配置页。
+ * 前端路由：本版本只保留首页，其他旧地址统一回到首页。
  */
 
 import { createRouter, createWebHistory } from 'vue-router'
 
-import ChatPage from '@/features/chat/ChatPage.vue'
-import DocumentListPage from '@/features/documents/DocumentListPage.vue'
-import SettingsPage from '@/features/settings/SettingsPage.vue'
+import HomePage from '@/features/home/HomePage.vue'
 
 const router = createRouter({
   history: createWebHistory(),
-  routes: [
-    { path: '/', redirect: '/documents' },
-    {
-      path: '/documents',
-      name: 'documents',
-      component: DocumentListPage,
-      meta: { title: '文档知识库' },
-    },
-    {
-      path: '/documents/:documentId/chat',
-      name: 'chat',
-      component: ChatPage,
-      meta: { title: '文档对话' },
-    },
-    {
-      path: '/settings',
-      name: 'settings',
-      component: SettingsPage,
-      meta: { title: '模型配置' },
-    },
-    { path: '/:pathMatch(.*)*', redirect: '/documents' },
-  ],
+  routes: [{ path: '/', name: 'home', component: HomePage }],
 })
+
+// 旧文档列表、配置页、文档对话等地址不再提供，统一回到首页。
+router.beforeEach((to) => (to.path === '/' ? true : { path: '/' }))
 
 export default router
