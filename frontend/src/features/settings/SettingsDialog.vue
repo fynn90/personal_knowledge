@@ -1,20 +1,28 @@
 <script setup lang="ts">
 /**
- * 基础配置弹窗：承载 SettingsForm，并处理底部操作、保存中锁定与未保存修改确认。
+ * 基础配置弹窗：三步引导配置 Embedding、LLM 并确认保存。
  *
- * 配置读取、校验与保存由 SettingsForm 负责；本组件只关心弹窗层交互。
+ * 弹窗层负责步骤导航、底部操作、保存中锁定与未保存修改确认；
+ * 配置读取、字段校验与保存由 SettingsForm 负责。
  */
 
-import { nextTick, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 
 import BaseDialog from '@/components/BaseDialog.vue'
 import { useDialogClose } from '@/composables/useDialogClose'
+import type { ModelServiceKey } from '@/composables/useSettings'
 import SettingsForm from '@/features/settings/SettingsForm.vue'
+import {
+  SETTINGS_STEPS,
+  type SettingsStepKey,
+} from '@/features/settings/steps'
 
 const props = withDefaults(
   defineProps<{
     /** 本地配置文件路径，仅用于底部辅助展示 */
     configPath?: string
+    /** 打开弹窗时需要定位的分组；映射到初始步骤 */
+    initialSection?: ModelServiceKey
   }>(),
   { configPath: '' },
 )
@@ -32,11 +40,54 @@ const continueButtonRef = ref<HTMLButtonElement | null>(null)
 
 const { open, closing, closeWithAnimation } = useDialogClose(() => emit('close'))
 
+/** 当前步骤；从首页缺失服务打开时直接定位到对应步骤 */
+const activeStep = ref<SettingsStepKey>(
+  props.initialSection === 'llm' ? 'llm' : 'embedding',
+)
+
+const activeIndex = computed(() =>
+  SETTINGS_STEPS.findIndex((step) => step.key === activeStep.value),
+)
+
 const dirty = ref(false)
 const saving = ref(false)
 const ready = ref(false)
 const saveError = ref<string | null>(null)
+const validationMessage = ref<string | null>(null)
 const confirmingClose = ref(false)
+
+/** 配置在弹窗打开后加载完成时，若仍未编辑，补定位到缺失服务步骤 */
+watch(
+  () => props.initialSection,
+  (section) => {
+    if (section === 'llm' && activeStep.value === 'embedding' && !dirty.value) {
+      activeStep.value = 'llm'
+    }
+  },
+)
+
+/** 保存失败与校验失败共用底部错误区；保存错误优先 */
+const footerError = computed(() => saveError.value || validationMessage.value)
+
+/** 主按钮文案：步骤 1/2 为下一步，最后一步为保存 */
+const primaryLabel = computed(() => {
+  if (saving.value) return '保存中…'
+  return activeStep.value === 'review' ? '保存配置' : '下一步'
+})
+
+/** 步骤圆点的视觉状态 */
+function stepCircleClass(index: number): string {
+  if (index < activeIndex.value) return 'bg-success-50 text-success-700'
+  if (index === activeIndex.value) return 'bg-brand-600 text-white'
+  return 'bg-ink-100 text-ink-400'
+}
+
+/** 步骤文字的视觉状态 */
+function stepLabelClass(index: number): string {
+  if (index === activeIndex.value) return 'text-ink-900'
+  if (index < activeIndex.value) return 'text-ink-600'
+  return 'text-ink-400'
+}
 
 /** 关闭确认区收起后，把焦点还给“取消”按钮 */
 function focusCancel() {
@@ -76,6 +127,46 @@ function discardChanges() {
   closeWithAnimation()
 }
 
+/** 进入下一步；当前步骤校验失败时停留 */
+function goNext(step: ModelServiceKey) {
+  if (saving.value || closing.value) return
+  validationMessage.value = null
+
+  if (!formRef.value?.validateStep(step)) return
+  activeStep.value = step === 'embedding' ? 'llm' : 'review'
+}
+
+/** 返回上一步；保留已填写内容 */
+function goBack() {
+  if (saving.value || closing.value) return
+  validationMessage.value = null
+  activeStep.value = activeStep.value === 'review' ? 'llm' : 'embedding'
+}
+
+/** 确认页“修改”入口：回到对应服务步骤 */
+function handleEditStep(step: ModelServiceKey) {
+  if (saving.value || closing.value) return
+  validationMessage.value = null
+  activeStep.value = step
+}
+
+/** 最终保存校验失败时跳到第一个有错误的步骤 */
+function handleValidationFailed(step: ModelServiceKey) {
+  activeStep.value = step
+}
+
+/** 主按钮 / 表单回车：下一步或保存 */
+function handleRequestNext() {
+  if (saving.value || closing.value) return
+
+  const step = activeStep.value
+  if (step === 'review') {
+    formRef.value?.submit()
+    return
+  }
+  goNext(step)
+}
+
 /** 表单保存成功：通知父组件并播放退场动画 */
 function handleSaved() {
   emit('saved')
@@ -102,34 +193,78 @@ function handleReadyChange(value: boolean) {
 function handleSaveError(message: string | null) {
   saveError.value = message
 }
+
+/** 同步表单校验摘要到 footer */
+function handleValidationError(message: string | null) {
+  validationMessage.value = message
+}
 </script>
 
 <template>
   <BaseDialog
     :open="open"
     title="配置基础信息"
-    description="配置 Embedding 与 LLM 模型服务；保存后用于文档索引与知识库问答。"
-    size="lg"
+    description="按步骤配置 Embedding 与 LLM 模型服务；两者不能互相替代。"
+    size="xl"
     :busy="saving"
     @close="requestClose"
   >
-    <SettingsForm
-      ref="formRef"
-      @saved="handleSaved"
-      @dirty-change="handleDirtyChange"
-      @saving-change="handleSavingChange"
-      @ready-change="handleReadyChange"
-      @save-error="handleSaveError"
-    />
+    <div class="space-y-6">
+      <ol class="flex items-center gap-2" aria-label="配置步骤">
+        <li
+          v-for="(step, index) in SETTINGS_STEPS"
+          :key="step.key"
+          class="flex min-w-0 flex-1 items-center gap-2"
+          :aria-current="step.key === activeStep ? 'step' : undefined"
+        >
+          <span
+            class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold transition-colors"
+            :class="stepCircleClass(index)"
+          >
+            <i
+              v-if="index < activeIndex"
+              class="h-icon-all-check-circle text-base"
+              aria-hidden="true"
+            ></i>
+            <template v-else>{{ index + 1 }}</template>
+          </span>
+          <span
+            class="truncate text-xs font-medium transition-colors"
+            :class="stepLabelClass(index)"
+          >
+            {{ step.label }}
+          </span>
+          <span
+            v-if="index < SETTINGS_STEPS.length - 1"
+            class="h-px min-w-4 flex-1 bg-ink-200"
+            aria-hidden="true"
+          ></span>
+        </li>
+      </ol>
+
+      <SettingsForm
+        ref="formRef"
+        :active-step="activeStep"
+        @saved="handleSaved"
+        @dirty-change="handleDirtyChange"
+        @saving-change="handleSavingChange"
+        @ready-change="handleReadyChange"
+        @save-error="handleSaveError"
+        @validation-error="handleValidationError"
+        @validation-failed="handleValidationFailed"
+        @request-next="handleRequestNext"
+        @edit-step="handleEditStep"
+      />
+    </div>
 
     <template #footer>
       <div class="space-y-3">
         <p
-          v-if="saveError && !confirmingClose"
+          v-if="footerError && !confirmingClose"
           class="rounded-lg border border-danger-200 bg-danger-50 px-3 py-2 text-sm text-danger-700"
           role="alert"
         >
-          {{ saveError }}
+          {{ footerError }}
         </p>
 
         <div
@@ -170,7 +305,19 @@ function handleSaveError(message: string | null) {
           >
             配置文件：{{ props.configPath }}
           </p>
-          <div class="ml-auto flex items-center gap-2">
+          <div class="ml-auto flex flex-wrap items-center gap-2">
+            <p v-if="dirty && !saving" class="text-xs text-ink-500" role="status">
+              有未保存的修改
+            </p>
+            <button
+              v-if="activeStep !== 'embedding'"
+              type="button"
+              class="btn-secondary"
+              :disabled="saving || closing"
+              @click="goBack"
+            >
+              上一步
+            </button>
             <button
               ref="cancelButtonRef"
               type="button"
@@ -184,9 +331,9 @@ function handleSaveError(message: string | null) {
               type="button"
               class="btn-primary"
               :disabled="saving || closing || !ready"
-              @click="formRef?.submit()"
+              @click="handleRequestNext"
             >
-              {{ saving ? '保存中…' : '保存配置' }}
+              {{ primaryLabel }}
             </button>
           </div>
         </div>

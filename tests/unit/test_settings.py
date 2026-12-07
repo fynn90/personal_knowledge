@@ -1,9 +1,10 @@
-"""模型配置读写、密钥脱敏与持久化测试。"""
+"""模型配置读写、完整性校验、密钥脱敏与持久化测试。"""
 
 from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
+from klg_agent.core.config import EmbeddingSettings, LLMSettings, Settings
 from klg_agent.core.paths import AppPaths
 
 
@@ -24,6 +25,25 @@ def _payload(api_key: str | None = None) -> dict:
         embedding["api_key"] = api_key
         llm["api_key"] = f"{api_key}-llm" if api_key else ""
     return {"embedding": embedding, "llm": llm}
+
+
+def _build_settings() -> Settings:
+    """构造一份完整配置，供完整性规则单元测试使用。"""
+    return Settings(
+        embedding=EmbeddingSettings(
+            provider="openai_compatible",
+            base_url="https://api.example.com/v1",
+            model="text-embedding-3-small",
+            dimension=1536,
+            api_key="sk-embedding",
+        ),
+        llm=LLMSettings(
+            provider="openai_compatible",
+            base_url="https://api.example.com/v1",
+            model="gpt-4.1-mini",
+            api_key="sk-llm",
+        ),
+    )
 
 
 def test_read_settings_masks_api_key(client: TestClient) -> None:
@@ -71,20 +91,142 @@ def test_update_without_key_keeps_existing_key(client: TestClient) -> None:
     assert response.json()["llm"]["api_key_configured"] is True
 
 
-def test_empty_key_clears_existing_key(client: TestClient) -> None:
-    """显式提交空字符串时清空密钥。"""
-    client.put("/api/v1/settings", json=_payload("sk-clear-me"))
+def test_empty_key_is_rejected_and_keeps_existing_key(
+    client: TestClient,
+    paths: AppPaths,
+) -> None:
+    """显式清空密钥会使配置不完整，保存被拒绝且原密钥保留。"""
+    client.put("/api/v1/settings", json=_payload("sk-keep-me"))
 
     response = client.put("/api/v1/settings", json=_payload(""))
 
-    assert response.status_code == 200
-    assert response.json()["embedding"]["api_key_configured"] is False
-    assert response.json()["llm"]["api_key_configured"] is False
+    assert response.status_code == 422
+    body = response.json()
+    assert body["error"]["code"] == "CONFIG_INCOMPLETE"
+    assert body["error"]["details"]["missing"]["embedding"] == ["api_key"]
+    assert body["error"]["details"]["missing"]["llm"] == ["api_key"]
+
+    read_response = client.get("/api/v1/settings")
+    assert read_response.json()["embedding"]["api_key_configured"] is True
+    assert read_response.json()["llm"]["api_key_configured"] is True
+
+    config_text = paths.config_file.read_text(encoding="utf-8")
+    assert "sk-keep-me" in config_text
+
+
+def test_incomplete_config_is_rejected_on_first_save(
+    client: TestClient,
+    paths: AppPaths,
+) -> None:
+    """首次保存未提供 API Key 时拒绝，不写入配置文件。"""
+    response = client.put("/api/v1/settings", json=_payload())
+
+    assert response.status_code == 422
+    body = response.json()
+    assert body["error"]["code"] == "CONFIG_INCOMPLETE"
+    assert body["error"]["details"]["missing"] == {
+        "embedding": ["api_key"],
+        "llm": ["api_key"],
+    }
+
+    config_text = paths.config_file.read_text(encoding="utf-8")
+    assert "text-embedding-3-small" not in config_text
+    assert "gpt-4.1-mini" not in config_text
+
+
+def test_missing_model_is_rejected_and_previous_config_kept(
+    client: TestClient,
+) -> None:
+    """模型名称为空时拒绝保存，原配置保持不变。"""
+    client.put("/api/v1/settings", json=_payload("sk-test"))
+
+    payload = _payload("sk-test")
+    payload["llm"]["model"] = "   "
+    response = client.put("/api/v1/settings", json=payload)
+
+    assert response.status_code == 422
+    body = response.json()
+    assert body["error"]["code"] == "CONFIG_INCOMPLETE"
+    assert body["error"]["details"]["missing"]["llm"] == ["model"]
+
+    read_response = client.get("/api/v1/settings")
+    assert read_response.json()["llm"]["model"] == "gpt-4.1-mini"
+
+
+def test_partial_service_update_is_not_persisted(client: TestClient) -> None:
+    """任一服务不完整时整次保存拒绝，不做部分保存。"""
+    client.put("/api/v1/settings", json=_payload("sk-test"))
+
+    payload = _payload("sk-test")
+    payload["embedding"]["model"] = "text-embedding-3-large"
+    payload["llm"]["model"] = ""
+    payload["llm"].pop("api_key", None)
+    response = client.put("/api/v1/settings", json=payload)
+
+    assert response.status_code == 422
+
+    read_response = client.get("/api/v1/settings")
+    body = read_response.json()
+    assert body["embedding"]["model"] == "text-embedding-3-small"
+    assert body["llm"]["model"] == "gpt-4.1-mini"
+
+
+def test_incomplete_error_does_not_expose_secret(client: TestClient) -> None:
+    """不完整配置错误只返回字段名，不返回密钥值。"""
+    secret = "sk-secret-should-not-leak"
+    payload = _payload(secret)
+    payload["llm"]["model"] = ""
+
+    response = client.put("/api/v1/settings", json=payload)
+
+    assert response.status_code == 422
+    assert secret not in response.text
+    assert f"{secret}-llm" not in response.text
+
+
+def test_invalid_provider_and_base_url_are_rejected(client: TestClient) -> None:
+    """provider 与 Base URL 的既有 Schema 校验保持不变。"""
+    payload = _payload("sk-test")
+    payload["embedding"]["provider"] = ""
+    response = client.put("/api/v1/settings", json=payload)
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+    payload = _payload("sk-test")
+    payload["llm"]["base_url"] = "ftp://api.example.com/v1"
+    response = client.put("/api/v1/settings", json=payload)
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_missing_service_fields_returns_ordered_fields() -> None:
+    """完整性规则按服务与固定字段顺序返回缺失项。"""
+    settings = _build_settings()
+    assert settings.missing_service_fields() == {}
+
+    settings.embedding.base_url = ""
+    settings.embedding.model = "   "
+    settings.embedding.api_key = ""
+    settings.llm.api_key = ""
+
+    assert settings.missing_service_fields() == {
+        "embedding": ["base_url", "model", "api_key"],
+        "llm": ["api_key"],
+    }
+
+
+def test_missing_service_fields_treats_whitespace_as_missing() -> None:
+    """模型名称与密钥的纯空白值视为缺失。"""
+    settings = _build_settings()
+    settings.embedding.model = "   "
+    settings.embedding.api_key = "  "
+
+    assert settings.missing_service_fields()["embedding"] == ["model", "api_key"]
 
 
 def test_invalid_dimension_is_rejected(client: TestClient) -> None:
     """向量维度必须为正整数。"""
-    payload = _payload()
+    payload = _payload("sk-test")
     payload["embedding"]["dimension"] = 0
 
     response = client.put("/api/v1/settings", json=payload)

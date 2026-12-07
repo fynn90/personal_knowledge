@@ -10,8 +10,9 @@ import { computed, ref } from 'vue'
 
 import DocumentCard from '@/components/DocumentCard.vue'
 import { useHealth } from '@/composables/useHealth'
-import { isBasicConfigured, useSettingsQuery } from '@/composables/useSettings'
+import { getConfigurationState, useSettingsQuery } from '@/composables/useSettings'
 import ImportDialog from '@/features/home/ImportDialog.vue'
+import { getHomeReminder } from '@/features/home/reminder'
 import { sampleDocuments } from '@/features/home/sampleDocuments'
 import SettingsDialog from '@/features/settings/SettingsDialog.vue'
 
@@ -36,15 +37,26 @@ const hasSettingsError = computed(
   () => settingsIsError.value || settingsIsRefetchError.value,
 )
 
-/** 两条服务都满足 Base URL、模型名称和 API Key 才算已配置 */
-const configured = computed(() => isBasicConfigured(settings.value))
+/** 统一计算每个模型服务的完整性、缺失字段与缺失服务 */
+const configuration = computed(() => getConfigurationState(settings.value))
+
+/** 两组服务都满足 Base URL、模型名称和 API Key 才算已配置 */
+const configured = computed(() => configuration.value?.allConfigured ?? false)
+
+/** 打开配置弹窗时定位到第一个未配置分组 */
+const firstUnconfiguredService = computed(
+  () => configuration.value?.firstUnconfigured ?? undefined,
+)
+
+/** 首页差异化提醒文案 */
+const reminder = computed(() => getHomeReminder(configuration.value))
 
 /** 配置加载中不显示提醒，避免闪烁 */
 const showReminder = computed(
   () =>
     !settingsPending.value &&
     !hasSettingsError.value &&
-    settings.value !== undefined &&
+    configuration.value !== null &&
     !configured.value,
 )
 
@@ -173,7 +185,7 @@ function closeDialog() {
         </section>
 
         <section
-          v-else-if="showReminder"
+          v-else-if="showReminder && reminder"
           class="rounded-2xl border border-warning-200 bg-warning-50 px-5 py-4 text-sm text-warning-800"
         >
           <div class="flex flex-wrap items-start justify-between gap-3">
@@ -183,10 +195,8 @@ function closeDialog() {
                 aria-hidden="true"
               ></i>
               <div>
-                <p class="font-semibold">尚未完成基础配置</p>
-                <p class="mt-1 leading-6">
-                  配置 Embedding 与 LLM 服务后，才能导入文档并使用知识库问答。
-                </p>
+                <p class="font-semibold">{{ reminder.title }}</p>
+                <p class="mt-1 leading-6">{{ reminder.body }}</p>
               </div>
             </div>
             <button type="button" class="btn-secondary" @click="openDialog('config')">
@@ -247,6 +257,7 @@ function closeDialog() {
     <SettingsDialog
       v-if="activeDialog === 'config'"
       :config-path="health?.config_path"
+      :initial-section="firstUnconfiguredService"
       @close="closeDialog"
     />
   </div>

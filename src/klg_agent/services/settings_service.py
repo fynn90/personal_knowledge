@@ -6,6 +6,7 @@ import asyncio
 from dataclasses import dataclass
 
 from klg_agent.core.config import EmbeddingSettings, LLMSettings, Settings, SettingsStore
+from klg_agent.core.errors import ConfigIncompleteError
 
 
 @dataclass(frozen=True)
@@ -58,12 +59,13 @@ class SettingsService:
 
         Args:
             payload: 各模型服务的更新字段；``api_key`` 为 None 时保留原密钥，
-                传入空字符串则清空密钥。
+                传入空字符串会尝试清空密钥，但清空后配置不完整会被拒绝。
 
         Returns:
             Settings: 保存后的最新配置。
 
         Raises:
+            ConfigIncompleteError: 合并后的配置仍缺少必需字段，拒绝保存。
             ConfigError: 配置校验失败或文件写入失败。
         """
         async with self._lock:
@@ -93,5 +95,9 @@ class SettingsService:
                 embedding=EmbeddingSettings.model_validate(embedding_values),
                 llm=LLMSettings.model_validate(llm_values),
             )
+            # 合并密钥后才能判断最终落盘配置是否完整；不完整时不写入文件。
+            missing = updated.missing_service_fields()
+            if missing:
+                raise ConfigIncompleteError(missing)
             await asyncio.to_thread(self._store.save, updated)
             return self._store.get()

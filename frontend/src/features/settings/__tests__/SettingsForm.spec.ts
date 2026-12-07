@@ -1,5 +1,5 @@
 /**
- * 配置表单测试：校验、密钥条件必填、请求载荷与保存结果。
+ * 配置表单测试：步骤校验、密钥条件必填、请求载荷与保存结果。
  */
 
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Settings } from '@/api/settings'
 import SettingsForm from '@/features/settings/SettingsForm.vue'
+import type { SettingsStepKey } from '@/features/settings/steps'
 
 const apiMocks = vi.hoisted(() => ({
   getSettings: vi.fn(),
@@ -41,9 +42,10 @@ function buildSettings(apiKeyConfigured = true): Settings {
 }
 
 /** 挂载表单并提供独立的 QueryClient 与 Pinia */
-function mountForm() {
+function mountForm(activeStep: SettingsStepKey = 'embedding') {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const wrapper = mount(SettingsForm, {
+    props: { activeStep },
     global: {
       plugins: [createPinia(), [VueQueryPlugin, { queryClient }]],
     },
@@ -59,9 +61,24 @@ async function waitForForm(wrapper: VueWrapper) {
   })
 }
 
-/** 触发表单暴露的 submit */
+/** 切换步骤并等待渲染 */
+async function goToStep(wrapper: VueWrapper, step: SettingsStepKey) {
+  await wrapper.setProps({ activeStep: step })
+  await nextTick()
+}
+
+/** 触发一次校验与保存 */
 function submit(wrapper: VueWrapper) {
   ;(wrapper.vm as unknown as { submit: () => void }).submit()
+}
+
+/** 触发单步校验 */
+function validateStep(wrapper: VueWrapper, step: 'embedding' | 'llm'): boolean {
+  return (
+    wrapper.vm as unknown as {
+      validateStep: (step: 'embedding' | 'llm') => boolean
+    }
+  ).validateStep(step)
 }
 
 beforeEach(() => {
@@ -106,6 +123,9 @@ describe('SettingsForm', () => {
     expect(apiMocks.updateSettings).not.toHaveBeenCalled()
 
     await wrapper.find('#embedding-api-key').setValue('sk-embedding')
+    expect(validateStep(wrapper, 'embedding')).toBe(true)
+
+    await goToStep(wrapper, 'llm')
     await wrapper.find('#llm-api-key').setValue('sk-llm')
     submit(wrapper)
     await vi.waitFor(() => expect(apiMocks.updateSettings).toHaveBeenCalledTimes(1))
@@ -128,14 +148,19 @@ describe('SettingsForm', () => {
     await waitForForm(wrapper)
 
     await wrapper.find('#embedding-api-key').setValue('sk-embedding')
+    expect(validateStep(wrapper, 'embedding')).toBe(true)
+
+    await goToStep(wrapper, 'llm')
     await wrapper.find('#llm-api-key').setValue('sk-llm')
     submit(wrapper)
 
     await vi.waitFor(() => expect(wrapper.emitted('saved')).toBeTruthy())
-    const embeddingKey = wrapper.find('#embedding-api-key').element as HTMLInputElement
     const llmKey = wrapper.find('#llm-api-key').element as HTMLInputElement
-    expect(embeddingKey.value).toBe('')
     expect(llmKey.value).toBe('')
+
+    await goToStep(wrapper, 'embedding')
+    const embeddingKey = wrapper.find('#embedding-api-key').element as HTMLInputElement
+    expect(embeddingKey.value).toBe('')
 
     wrapper.unmount()
     queryClient.clear()
@@ -155,6 +180,154 @@ describe('SettingsForm', () => {
     })
     const baseUrl = wrapper.find('#embedding-base-url').element as HTMLInputElement
     expect(baseUrl.value).toBe('https://api.example.com/v1')
+
+    wrapper.unmount()
+    queryClient.clear()
+  })
+
+  it('按步骤展示必需标签、用途说明与确认页信息', async () => {
+    apiMocks.getSettings.mockResolvedValue(buildSettings(true))
+    const { wrapper, queryClient } = mountForm()
+    await waitForForm(wrapper)
+
+    const embeddingSection = wrapper.find('section')
+    expect(embeddingSection.text()).toContain('Embedding 模型服务')
+    expect(embeddingSection.text()).toContain('必需')
+    expect(embeddingSection.text()).toContain('把文档内容和用户问题转换成向量')
+
+    await goToStep(wrapper, 'llm')
+    const llmSection = wrapper.find('section')
+    expect(llmSection.text()).toContain('LLM 模型服务')
+    expect(llmSection.text()).toContain('理解用户问题，决定是否检索或追问')
+
+    await goToStep(wrapper, 'review')
+    expect(wrapper.text()).toContain('text-embedding-3-small')
+    expect(wrapper.text()).toContain('gpt-4.1-mini')
+    expect(wrapper.text()).toContain('已填写完整')
+    expect(wrapper.text()).toContain('调用模型时，文档片段和问题会发送到配置的服务地址')
+    expect(wrapper.text()).toContain('保存只校验填写格式')
+
+    const editButtons = wrapper.findAll('button').filter((button) => button.text() === '修改')
+    expect(editButtons).toHaveLength(2)
+    await editButtons[0]?.trigger('click')
+    expect(wrapper.emitted('edit-step')?.[0]).toEqual(['embedding'])
+
+    wrapper.unmount()
+    queryClient.clear()
+  })
+
+  it('展示当前表单缺失项', async () => {
+    const settings = buildSettings(true)
+    settings.llm.model = ''
+    settings.llm.api_key_configured = false
+    apiMocks.getSettings.mockResolvedValue(settings)
+    const { wrapper, queryClient } = mountForm()
+    await waitForForm(wrapper)
+
+    await goToStep(wrapper, 'llm')
+    const llmSection = wrapper.find('section')
+    expect(llmSection.text()).toContain('未填写完整')
+    expect(llmSection.text()).toContain('缺少：模型名称、API Key')
+
+    wrapper.unmount()
+    queryClient.clear()
+  })
+
+  it('填写后步骤状态与缺失项实时更新', async () => {
+    apiMocks.getSettings.mockResolvedValue(buildSettings(false))
+    const { wrapper, queryClient } = mountForm()
+    await waitForForm(wrapper)
+
+    expect(wrapper.find('section').text()).toContain('未填写完整')
+    expect(wrapper.find('section').text()).toContain('缺少：API Key')
+
+    await wrapper.find('#embedding-api-key').setValue('sk-embedding')
+    await nextTick()
+
+    expect(wrapper.find('section').text()).toContain('已填写完整')
+    expect(wrapper.find('section').text()).not.toContain('缺少：')
+
+    wrapper.unmount()
+    queryClient.clear()
+  })
+
+  it('API Key 已配置但模型缺失时，分组未配置且保存只要求补模型', async () => {
+    const settings = buildSettings(true)
+    settings.llm.model = ''
+    apiMocks.getSettings.mockResolvedValue(settings)
+    apiMocks.updateSettings.mockResolvedValue(buildSettings(true))
+
+    const { wrapper, queryClient } = mountForm()
+    await waitForForm(wrapper)
+    await goToStep(wrapper, 'llm')
+
+    const llmSection = wrapper.find('section')
+    expect(llmSection.text()).toContain('未填写完整')
+    expect(llmSection.text()).toContain('缺少：模型名称')
+    expect(wrapper.find('#llm-api-key').attributes('placeholder')).toBe(
+      '已配置，留空保持不变',
+    )
+
+    submit(wrapper)
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.text()).toContain('请填写模型名称')
+    expect(wrapper.text()).not.toContain('请输入 API Key')
+    expect(apiMocks.updateSettings).not.toHaveBeenCalled()
+
+    await wrapper.find('#llm-model').setValue('gpt-4.1-mini')
+    submit(wrapper)
+    await vi.waitFor(() => expect(apiMocks.updateSettings).toHaveBeenCalledTimes(1))
+
+    const payload = apiMocks.updateSettings.mock.calls[0]?.[0] as {
+      llm: { api_key?: string }
+    }
+    expect(payload.llm.api_key).toBeUndefined()
+
+    wrapper.unmount()
+    queryClient.clear()
+  })
+
+  it('校验失败时发出底部摘要，修改输入后清除', async () => {
+    apiMocks.getSettings.mockResolvedValue(buildSettings(true))
+    const { wrapper, queryClient } = mountForm()
+    await waitForForm(wrapper)
+
+    await wrapper.find('#embedding-base-url').setValue('')
+    submit(wrapper)
+    await flushPromises()
+
+    const events = wrapper.emitted('validation-error') as [string | null][] | undefined
+    expect(events?.at(-1)?.[0]).toBe('请补全标红的必填项后再保存。')
+
+    await wrapper.find('#embedding-base-url').setValue('https://api.example.com/v1')
+    await nextTick()
+
+    expect(
+      (wrapper.emitted('validation-error') as [string | null][]).at(-1)?.[0],
+    ).toBeNull()
+
+    wrapper.unmount()
+    queryClient.clear()
+  })
+
+  it('validateStep 只校验当前步骤', async () => {
+    apiMocks.getSettings.mockResolvedValue(buildSettings(true))
+    const { wrapper, queryClient } = mountForm()
+    await waitForForm(wrapper)
+
+    await wrapper.find('#embedding-base-url').setValue('')
+    expect(validateStep(wrapper, 'embedding')).toBe(false)
+    await nextTick()
+    expect(wrapper.text()).toContain('请填写 Base URL')
+
+    const events = wrapper.emitted('validation-error') as [string | null][] | undefined
+    expect(events?.at(-1)?.[0]).toBe('请补全当前步骤的必填项后再继续。')
+
+    expect(validateStep(wrapper, 'llm')).toBe(true)
+    await nextTick()
+    expect(wrapper.text()).not.toContain('请填写 Base URL')
 
     wrapper.unmount()
     queryClient.clear()

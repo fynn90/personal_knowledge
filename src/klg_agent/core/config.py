@@ -1,4 +1,4 @@
-"""配置模型与本地 YAML 持久化。"""
+"""配置模型、完整性校验与本地 YAML 持久化。"""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from klg_agent.core.errors import ConfigError
 from klg_agent.core.paths import AppPaths
+from klg_agent.core.security import is_secret_configured
 
 _PROVIDER_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
 _URL_PREFIXES = ("http://", "https://")
@@ -88,6 +89,30 @@ class Settings(BaseModel):
     app: AppSettings = Field(default_factory=AppSettings)
     embedding: EmbeddingSettings = Field(default_factory=EmbeddingSettings)
     llm: LLMSettings = Field(default_factory=LLMSettings)
+
+    def missing_service_fields(self) -> dict[str, list[str]]:
+        """返回未满足基础配置口径的模型服务与缺失字段。
+
+        Returns:
+            dict[str, list[str]]: 服务名到缺失字段列表的映射；全部完整时为空字典。
+                字段顺序固定为 base_url、model、api_key，且不包含任何密钥值。
+        """
+        missing: dict[str, list[str]] = {}
+        services: tuple[tuple[str, ModelServiceSettings], ...] = (
+            ("embedding", self.embedding),
+            ("llm", self.llm),
+        )
+        for name, service in services:
+            fields: list[str] = []
+            if not service.base_url.strip():
+                fields.append("base_url")
+            if not service.model.strip():
+                fields.append("model")
+            if not is_secret_configured(service.api_key):
+                fields.append("api_key")
+            if fields:
+                missing[name] = fields
+        return missing
 
 
 class SettingsStore:

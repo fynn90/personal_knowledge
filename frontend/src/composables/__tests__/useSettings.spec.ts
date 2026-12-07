@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { Settings } from '@/api/settings'
-import { isBasicConfigured } from '@/composables/useSettings'
+import { getConfigurationState, isBasicConfigured } from '@/composables/useSettings'
 
 /** 构造一份完整配置，便于按用例覆盖单个字段 */
 function buildSettings(overrides: {
@@ -30,6 +30,74 @@ function buildSettings(overrides: {
     },
   }
 }
+
+describe('getConfigurationState', () => {
+  it('未加载配置时返回 null', () => {
+    expect(getConfigurationState(undefined)).toBeNull()
+  })
+
+  it('两组服务都完整时返回全部完成', () => {
+    const state = getConfigurationState(buildSettings())
+
+    expect(state?.allConfigured).toBe(true)
+    expect(state?.completedCount).toBe(2)
+    expect(state?.missingServices).toEqual([])
+    expect(state?.firstUnconfigured).toBeNull()
+    expect(state?.embedding.configured).toBe(true)
+    expect(state?.embedding.missingFields).toEqual([])
+    expect(state?.llm.configured).toBe(true)
+  })
+
+  it('Embedding 缺失字段按 Base URL、模型名称、API Key 顺序返回', () => {
+    const state = getConfigurationState(
+      buildSettings({
+        embedding: { base_url: '', model: '   ', api_key_configured: false },
+      }),
+    )
+
+    expect(state?.embedding.configured).toBe(false)
+    expect(state?.embedding.missingFields).toEqual(['base_url', 'model', 'api_key'])
+    expect(state?.missingServices).toEqual(['embedding'])
+    expect(state?.firstUnconfigured).toBe('embedding')
+    expect(state?.completedCount).toBe(1)
+  })
+
+  it('仅 LLM 缺模型名称时定位到 LLM', () => {
+    const state = getConfigurationState(buildSettings({ llm: { model: '' } }))
+
+    expect(state?.llm.missingFields).toEqual(['model'])
+    expect(state?.missingServices).toEqual(['llm'])
+    expect(state?.firstUnconfigured).toBe('llm')
+  })
+
+  it('两组都缺时优先定位 Embedding', () => {
+    const state = getConfigurationState(
+      buildSettings({
+        embedding: { model: '', api_key_configured: false },
+        llm: { base_url: '', model: '', api_key_configured: false },
+      }),
+    )
+
+    expect(state?.completedCount).toBe(0)
+    expect(state?.missingServices).toEqual(['embedding', 'llm'])
+    expect(state?.firstUnconfigured).toBe('embedding')
+  })
+
+  it('模型名称纯空白视为缺失', () => {
+    const state = getConfigurationState(buildSettings({ embedding: { model: '   ' } }))
+
+    expect(state?.embedding.missingFields).toEqual(['model'])
+  })
+
+  it('API Key 未配置时计入缺失字段', () => {
+    const state = getConfigurationState(
+      buildSettings({ llm: { api_key_configured: false } }),
+    )
+
+    expect(state?.llm.missingFields).toEqual(['api_key'])
+    expect(state?.missingServices).toEqual(['llm'])
+  })
+})
 
 describe('isBasicConfigured', () => {
   it('未加载配置时返回 false', () => {

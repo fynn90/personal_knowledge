@@ -42,6 +42,7 @@ async def update_settings(
         SettingsView: 保存后的脱敏配置。
 
     Raises:
+        ConfigIncompleteError: 合并后的配置缺少必需字段，拒绝保存。
         ConfigError: 配置校验或写入失败。
     """
     settings = await container.settings_service.update(payload.to_input())

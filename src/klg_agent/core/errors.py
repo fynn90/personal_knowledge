@@ -30,6 +30,25 @@ class ConfigError(KlgAgentError):
     status_code = 500
 
 
+class ConfigIncompleteError(KlgAgentError):
+    """模型配置不完整，拒绝保存。"""
+
+    code = "CONFIG_INCOMPLETE"
+    status_code = 422
+
+    def __init__(self, missing: dict[str, list[str]]) -> None:
+        """初始化配置不完整错误。
+
+        Args:
+            missing: 各模型服务缺失的字段，例如
+                ``{"embedding": ["model", "api_key"]}``；不得包含密钥值。
+        """
+        super().__init__(
+            "模型配置不完整，无法保存。",
+            details={"missing": missing},
+        )
+
+
 class FeatureNotAvailableError(KlgAgentError):
     """骨架版本中占位功能抛出的错误。"""
 

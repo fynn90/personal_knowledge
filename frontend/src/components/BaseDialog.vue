@@ -26,8 +26,8 @@ const props = withDefaults(
     title: string
     /** 可选副标题，用于补充说明 */
     description?: string
-    /** 对话框宽度：sm 为 max-w-md，lg 为 max-w-2xl（672px） */
-    size?: 'sm' | 'lg'
+    /** 对话框宽度：sm 为 max-w-md，lg 为 max-w-2xl，xl 为 max-w-4xl */
+    size?: 'sm' | 'lg' | 'xl'
     /** 保存中：禁止 Esc、遮罩、关闭按钮退出 */
     busy?: boolean
     /** 受控打开状态；设为 false 时播放退出动画，由父组件在动画后卸载 */
@@ -57,7 +57,11 @@ defineSlots<{
 const previouslyFocused =
   typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null
 
-const sizeClass = computed(() => (props.size === 'lg' ? 'max-w-2xl' : 'max-w-md'))
+const sizeClass = computed(() => {
+  if (props.size === 'xl') return 'max-w-4xl'
+  if (props.size === 'lg') return 'max-w-2xl'
+  return 'max-w-md'
+})
 
 /** 无描述时显式覆盖 aria-describedby，避免 Reka UI 输出缺失描述警告 */
 const contentAttrs = computed(() =>
