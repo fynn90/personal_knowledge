@@ -1,25 +1,16 @@
-"""文档解析器的公共契约与中间结构。"""
+"""文档解析器的公共契约。
+
+``ParsedBlock`` 已迁移到 ``klg_agent.domain.document``，这里保留兼容导出与
+解析器基类，避免旧引用失效。
+"""
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
 
+from klg_agent.domain.document import ParsedBlock
 
-@dataclass
-class ParsedBlock:
-    """解析后的结构化文本块。
-
-    该结构是 Parser 与 Chunker 之间的稳定契约，保留页码、章节与顺序，
-    供切片、目录和引用定位使用。
-    """
-
-    content: str
-    page_number: int | None = None
-    section_title: str | None = None
-    section_level: int | None = None
-    block_type: str = "paragraph"
-    order: int = 0
+__all__ = ["BaseParser", "ParsedBlock"]
 
 
 class BaseParser(ABC):
@@ -34,9 +25,5 @@ class BaseParser(ABC):
 
         Returns:
             按原始文档顺序排列的文本块列表。
-
-        Raises:
-            NotImplementedError: 子类必须实现该方法。
-            后续实现可抛出具体的解析异常，例如扫描件不支持。
         """
         raise NotImplementedError

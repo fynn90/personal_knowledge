@@ -192,6 +192,11 @@
     animation: none;
   }
 
+  .animate-spin,
+  .animate-pulse {
+    animation: none !important;
+  }
+
   .btn-primary,
   .btn-secondary {
     transition-duration: 1ms !important;

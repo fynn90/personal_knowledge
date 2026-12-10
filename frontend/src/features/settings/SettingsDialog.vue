@@ -23,8 +23,10 @@ const props = withDefaults(
     configPath?: string
     /** 打开弹窗时需要定位的分组；映射到初始步骤 */
     initialSection?: ModelServiceKey
+    /** 是否有活动导入任务正在使用当前配置 */
+    hasActiveImport?: boolean
   }>(),
-  { configPath: '' },
+  { configPath: '', hasActiveImport: false },
 )
 
 const emit = defineEmits<{
@@ -210,6 +212,14 @@ function handleValidationError(message: string | null) {
     @close="requestClose"
   >
     <div class="space-y-6">
+      <p
+        v-if="props.hasActiveImport"
+        class="rounded-lg border border-warning-200 bg-warning-50 px-3 py-2 text-xs leading-5 text-warning-800"
+        role="status"
+      >
+        有导入任务正在使用当前 Embedding 配置；修改后本次任务仍使用旧配置，重试时使用新配置。
+      </p>
+
       <ol class="flex items-center gap-2" aria-label="配置步骤">
         <li
           v-for="(step, index) in SETTINGS_STEPS"

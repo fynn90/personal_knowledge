@@ -18,12 +18,15 @@ def test_health_reports_ok(client: TestClient) -> None:
     assert "api_key" not in response.text
 
 
-def test_documents_are_placeholder(client: TestClient) -> None:
-    """文档接口在 v1 返回统一 501 错误。"""
+def test_documents_list_is_empty(client: TestClient) -> None:
+    """文档列表在空库上返回真实空列表。"""
     response = client.get("/api/v1/documents")
 
-    assert response.status_code == 501
-    assert response.json()["error"]["code"] == "NOT_IMPLEMENTED"
+    assert response.status_code == 200
+    body = response.json()
+    assert body["items"] == []
+    assert body["total"] == 0
+    assert body["active_import_id"] is None
 
 
 def test_chat_and_conversations_are_placeholder(client: TestClient) -> None:

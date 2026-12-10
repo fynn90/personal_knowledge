@@ -24,6 +24,10 @@ class AppPaths:
     pid_file: Path
     database_file: Path
     static_dir: Path
+    documents_dir: Path
+    extracted_dir: Path
+    qdrant_dir: Path
+    tmp_dir: Path
 
     @classmethod
     def resolve(cls, home: str | Path | None = None) -> AppPaths:
@@ -50,15 +54,37 @@ class AppPaths:
             pid_file=root / "run" / "klgagent.pid",
             database_file=root / "data" / "app.db",
             static_dir=package_root / "api" / "static",
+            documents_dir=root / "data" / "documents",
+            extracted_dir=root / "data" / "extracted",
+            qdrant_dir=root / "data" / "qdrant",
+            tmp_dir=root / "data" / "tmp",
         )
 
     def ensure(self) -> None:
         """创建运行所需目录，并收紧本地数据目录权限。"""
-        for directory in (self.config_dir, self.data_dir, self.logs_dir, self.run_dir):
+        directories = (
+            self.config_dir,
+            self.data_dir,
+            self.logs_dir,
+            self.run_dir,
+            self.documents_dir,
+            self.extracted_dir,
+            self.qdrant_dir,
+            self.tmp_dir,
+        )
+        for directory in directories:
             directory.mkdir(parents=True, exist_ok=True)
         try:
             self.home.chmod(0o700)
             self.config_dir.chmod(0o700)
+            # 文档与向量目录只允许当前用户访问。
+            for directory in (
+                self.documents_dir,
+                self.extracted_dir,
+                self.qdrant_dir,
+                self.tmp_dir,
+            ):
+                directory.chmod(0o700)
         except OSError:
             # 只读挂载等文件系统可能不支持 chmod，不影响后续读写。
             pass

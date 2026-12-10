@@ -2,7 +2,7 @@
  * 统一 HTTP 客户端：拼接 API 前缀、解析统一错误结构并抛出 ApiError。
  */
 
-const API_BASE = '/api/v1'
+export const API_BASE = '/api/v1'
 
 export interface ApiErrorPayload {
   error?: {
@@ -15,12 +15,19 @@ export interface ApiErrorPayload {
 export class ApiError extends Error {
   readonly status: number
   readonly code: string
+  readonly details: Record<string, unknown>
 
-  constructor(message: string, status: number, code = 'UNKNOWN_ERROR') {
+  constructor(
+    message: string,
+    status: number,
+    code = 'UNKNOWN_ERROR',
+    details: Record<string, unknown> = {},
+  ) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
+    this.details = details
   }
 }
 
@@ -40,6 +47,7 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
       payload?.error?.message ?? `请求失败（HTTP ${response.status}）`,
       response.status,
       payload?.error?.code,
+      payload?.error?.details ?? {},
     )
   }
 

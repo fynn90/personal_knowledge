@@ -103,6 +103,19 @@ function handlePointerDownOutside(event: Event) {
   if (props.busy) event.preventDefault()
 }
 
+/**
+ * 打开弹窗时优先聚焦带 data-autofocus 的元素（例如删除确认的“取消”）。
+ * 未标记时保持 Reka UI 的默认聚焦行为。
+ */
+function handleOpenAutoFocus(event: Event) {
+  const target = (event.target as HTMLElement | null)?.querySelector<HTMLElement>(
+    '[data-autofocus]',
+  )
+  if (!target) return
+  event.preventDefault()
+  target.focus()
+}
+
 /** 阻止 Reka 默认的关闭后聚焦，统一由 restoreFocus 处理 */
 function handleCloseAutoFocus(event: Event) {
   event.preventDefault()
@@ -126,6 +139,7 @@ onUnmounted(restoreFocus)
         :class="sizeClass"
         @escape-key-down="handleEscapeKeyDown"
         @pointer-down-outside="handlePointerDownOutside"
+        @open-auto-focus="handleOpenAutoFocus"
         @close-auto-focus="handleCloseAutoFocus"
       >
         <header class="flex shrink-0 items-start justify-between gap-4 border-b border-ink-200 px-6 py-4">
