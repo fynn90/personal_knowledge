@@ -14,7 +14,7 @@ import { getSettings, type EmbeddingSettings, type Settings } from '@/api/settin
 export type ModelServiceKey = 'embedding' | 'llm'
 
 /** 参与“是否已配置”判定的字段 */
-export type ModelServiceField = 'base_url' | 'model' | 'api_key'
+export type ModelServiceField = 'protocol' | 'base_url' | 'model' | 'api_key' | 'api_version'
 
 /** 单个模型服务的配置状态 */
 export interface ModelServiceStatus {
@@ -36,7 +36,7 @@ export interface ConfigurationState {
 /** 参与完整性判定的公共字段 */
 type ConfigurableService = Pick<
   EmbeddingSettings,
-  'base_url' | 'model' | 'api_key_configured'
+  'protocol' | 'base_url' | 'model' | 'api_version' | 'api_key_configured'
 >
 
 /**
@@ -66,6 +66,10 @@ function buildServiceStatus(
   if (!service.base_url.trim()) missingFields.push('base_url')
   if (!service.model.trim()) missingFields.push('model')
   if (!service.api_key_configured) missingFields.push('api_key')
+  // Azure OpenAI 额外要求 API 版本；其他协议不参与判定。
+  if (service.protocol === 'azure_openai' && !service.api_version.trim()) {
+    missingFields.push('api_version')
+  }
 
   return {
     key,
@@ -77,8 +81,8 @@ function buildServiceStatus(
 /**
  * 计算两组必需模型服务的配置状态。
  *
- * 口径：Base URL 非空、模型名称非空、API Key 已配置。
- * provider 有默认值，向量维度由保存校验负责，均不参与状态判定。
+ * 口径：Base URL 非空、模型名称非空、API Key 已配置；Azure 额外要求 API 版本。
+ * provider、协议默认值与向量维度由保存校验负责，不参与状态判定。
  *
  * @param settings 配置接口返回的数据；未加载时传 undefined
  * @returns 配置状态；settings 为空时返回 null

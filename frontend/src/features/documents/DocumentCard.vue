@@ -6,7 +6,7 @@
  * 与卡片主体为兄弟节点，避免嵌套交互控件。
  */
 
-import { computed } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import type { Document } from '@/api/documents'
 import DocumentStatusBadge from '@/features/documents/DocumentStatusBadge.vue'
@@ -107,6 +107,45 @@ function handleKeydown(event: KeyboardEvent): void {
     handleOpen()
   }
 }
+
+/** 标题元素；用于测量是否折行，决定图标垂直居中还是顶部对齐 */
+const titleRef = ref<HTMLElement | null>(null)
+/** 标题是否为两行 */
+const titleMultiline = ref(false)
+let titleObserver: ResizeObserver | null = null
+
+/** 按实际渲染高度判断标题行数 */
+function measureTitleLines(): void {
+  const element = titleRef.value
+  if (!element) return
+  const computedStyle = getComputedStyle(element)
+  const lineHeight = Number.parseFloat(computedStyle.lineHeight)
+  const height = element.getBoundingClientRect().height
+  const effectiveLineHeight = Number.isFinite(lineHeight) && lineHeight > 0 ? lineHeight : 24
+  titleMultiline.value = height > effectiveLineHeight * 1.5
+}
+
+onMounted(async () => {
+  await nextTick()
+  measureTitleLines()
+  // 卡片宽度随网格变化时重新判断是否折行
+  if (titleRef.value && typeof ResizeObserver !== 'undefined') {
+    titleObserver = new ResizeObserver(measureTitleLines)
+    titleObserver.observe(titleRef.value)
+  }
+})
+
+onBeforeUnmount(() => {
+  titleObserver?.disconnect()
+})
+
+watch(
+  () => props.document.name,
+  async () => {
+    await nextTick()
+    measureTitleLines()
+  },
+)
 </script>
 
 <template>
@@ -124,33 +163,39 @@ function handleKeydown(event: KeyboardEvent): void {
       @click="handleOpen"
       @keydown="handleKeydown"
     >
-      <div class="flex items-start justify-between gap-3 pr-8">
-        <span
-          class="flex h-9 w-9 items-center justify-center rounded-lg border border-brand-100 bg-brand-50 text-brand-600"
-          aria-hidden="true"
+      <div class="grid grid-cols-[2.25rem_minmax(0,1fr)] gap-x-3">
+        <div class="relative row-start-1" aria-hidden="true">
+          <span
+            class="absolute left-0 flex h-9 w-9 items-center justify-center rounded-lg border border-brand-100 bg-brand-50 text-brand-600"
+            :class="titleMultiline ? 'top-0.5' : '-top-1.5'"
+          >
+            <i class="h-icon-all-pdf-file-o text-base"></i>
+          </span>
+        </div>
+
+        <div class="row-start-1 flex min-h-12 items-start justify-between gap-2 pr-8">
+          <h3
+            ref="titleRef"
+            class="line-clamp-2 min-w-0 flex-1 break-words text-base font-semibold leading-6 tracking-tight text-ink-900"
+            :title="document.name"
+          >
+            {{ document.name }}
+          </h3>
+          <DocumentStatusBadge
+            v-if="document.status !== 'completed'"
+            class="mt-0.5 shrink-0"
+            :status="document.status"
+            :label="badgeLabel"
+          />
+        </div>
+
+        <p
+          v-if="detailText"
+          class="col-start-2 row-start-2 mt-2 line-clamp-2 text-[13px] leading-5 text-ink-500"
         >
-          <i class="h-icon-all-pdf-file-o text-base"></i>
-        </span>
-        <DocumentStatusBadge
-          v-if="document.status !== 'completed'"
-          :status="document.status"
-          :label="badgeLabel"
-        />
+          {{ detailText }}
+        </p>
       </div>
-
-      <h3
-        class="mt-4 line-clamp-2 text-base font-semibold leading-6 tracking-tight text-ink-900"
-        :title="document.name"
-      >
-        {{ document.name }}
-      </h3>
-
-      <p
-        v-if="detailText"
-        class="mt-2 line-clamp-2 text-[13px] leading-5 text-ink-500"
-      >
-        {{ detailText }}
-      </p>
 
       <div
         class="mt-auto flex flex-wrap items-center gap-x-2 gap-y-1 pt-4 text-[13px] leading-5 text-ink-500"

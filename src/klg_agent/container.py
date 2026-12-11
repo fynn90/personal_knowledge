@@ -6,7 +6,7 @@ import asyncio
 import logging
 from dataclasses import dataclass
 
-from klg_agent.agent.similarity_checker import OpenAISimilarityCheckerFactory
+from klg_agent.agent.similarity_checker import ProtocolSimilarityCheckerFactory
 from klg_agent.core.config import SettingsStore
 from klg_agent.core.limits import CHUNK_OVERLAP_TOKENS, CHUNK_SIZE_TOKENS
 from klg_agent.core.logging import configure_logging
@@ -25,7 +25,10 @@ from klg_agent.ports.document import (
     TextCleaner,
     VectorStore,
 )
-from klg_agent.rag.embedding.openai_provider import OpenAIEmbeddingProviderFactory
+from klg_agent.ports.model_clients import ModelClientFactory
+from klg_agent.rag.embedding.provider import ProtocolEmbeddingProviderFactory
+from klg_agent.rag.model_protocols.factory import ProtocolModelClientFactory
+from klg_agent.services.connectivity_service import ConnectivityService
 from klg_agent.services.document_service import DocumentService
 from klg_agent.services.duplicate_service import DuplicateService
 from klg_agent.services.import_task_manager import ImportTaskManager
@@ -52,6 +55,7 @@ class ContainerOverrides:
     chunker: Chunker | None = None
     embedding_provider_factory: EmbeddingProviderFactory | None = None
     similarity_checker_factory: SimilarityCheckerFactory | None = None
+    model_client_factory: ModelClientFactory | None = None
 
 
 @dataclass
@@ -70,6 +74,7 @@ class AppContainer:
     indexing_service: IndexingService
     task_manager: ImportTaskManager
     document_service: DocumentService
+    connectivity_service: ConnectivityService
 
     async def startup(self) -> None:
         """初始化配置、数据库表与启动恢复。"""
@@ -152,14 +157,21 @@ def build_container(
     chunker = overrides.chunker or StructureChunker(
         TokenCounter(), CHUNK_SIZE_TOKENS, CHUNK_OVERLAP_TOKENS
     )
+    # 协议客户端工厂是唯一实现来源：导入、相似检测与连通测试共用。
+    model_client_factory = (
+        overrides.model_client_factory or ProtocolModelClientFactory()
+    )
     embedding_factory = (
-        overrides.embedding_provider_factory or OpenAIEmbeddingProviderFactory()
+        overrides.embedding_provider_factory
+        or ProtocolEmbeddingProviderFactory(model_client_factory)
     )
     similarity_factory = (
-        overrides.similarity_checker_factory or OpenAISimilarityCheckerFactory()
+        overrides.similarity_checker_factory
+        or ProtocolSimilarityCheckerFactory(model_client_factory)
     )
 
     config_provider = SettingsModelConfigProvider(settings_service)
+    connectivity_service = ConnectivityService(settings_service, model_client_factory)
     duplicate_service = DuplicateService(repository, similarity_factory)
     indexing_service = IndexingService(
         repository=repository,
@@ -194,4 +206,5 @@ def build_container(
         indexing_service=indexing_service,
         task_manager=task_manager,
         document_service=document_service,
+        connectivity_service=connectivity_service,
     )

@@ -14,17 +14,21 @@ function buildSettings(overrides: {
 } = {}): Settings {
   return {
     embedding: {
+      protocol: 'openai_compatible',
       provider: 'openai_compatible',
       base_url: 'https://api.example.com/v1',
       model: 'text-embedding-3-small',
       dimension: 1536,
+      api_version: '',
       api_key_configured: true,
       ...overrides.embedding,
     },
     llm: {
+      protocol: 'openai_compatible',
       provider: 'openai_compatible',
       base_url: 'https://api.example.com/v1',
       model: 'gpt-4.1-mini',
+      api_version: '',
       api_key_configured: true,
       ...overrides.llm,
     },
@@ -96,6 +100,21 @@ describe('getConfigurationState', () => {
 
     expect(state?.llm.missingFields).toEqual(['api_key'])
     expect(state?.missingServices).toEqual(['llm'])
+  })
+
+  it('Azure OpenAI 缺少 API 版本时计入缺失字段', () => {
+    const missing = getConfigurationState(
+      buildSettings({ llm: { protocol: 'azure_openai', api_version: '' } }),
+    )
+    expect(missing?.llm.missingFields).toEqual(['api_version'])
+    expect(missing?.missingServices).toEqual(['llm'])
+
+    const complete = getConfigurationState(
+      buildSettings({
+        llm: { protocol: 'azure_openai', api_version: '2024-10-21' },
+      }),
+    )
+    expect(complete?.llm.configured).toBe(true)
   })
 })
 

@@ -49,6 +49,29 @@ class ConfigIncompleteError(KlgAgentError):
         )
 
 
+class ConnectivityConfigIncompleteError(KlgAgentError):
+    """连通测试缺少可用密钥或协议必需字段。
+
+    Attributes:
+        service: 缺失配置的服务标识，例如 ``embedding`` 或 ``llm``。
+    """
+
+    code = "CONFIG_INCOMPLETE"
+    status_code = 422
+
+    def __init__(self, service: str, missing: list[str]) -> None:
+        """初始化连通测试配置不完整错误。
+
+        Args:
+            service: 服务标识，例如 ``embedding``。
+            missing: 缺失字段列表，例如 ``["api_key"]``；不得包含密钥值。
+        """
+        super().__init__(
+            "连通测试缺少必要配置，无法发起测试。",
+            details={"missing": {service: missing}},
+        )
+
+
 class FeatureNotAvailableError(KlgAgentError):
     """骨架版本中占位功能抛出的错误。"""
 

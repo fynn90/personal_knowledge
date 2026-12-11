@@ -21,6 +21,13 @@ describe('DocumentCard', () => {
     expect(wrapper.find('article').attributes('role')).toBeUndefined()
     expect(wrapper.find('article').attributes('tabindex')).toBeUndefined()
 
+    // 图标与标题位于同一行，标题最多两行，并可通过原生气泡查看全名
+    const icon = wrapper.get('article div[aria-hidden="true"]')
+    const title = wrapper.get('article h3')
+    expect(icon.element.parentElement?.contains(title.element)).toBe(true)
+    expect(title.classes()).toContain('line-clamp-2')
+    expect(title.attributes('title')).toBe('测试文档')
+
     await wrapper.find('article').trigger('click')
     expect(wrapper.emitted('open')).toBeUndefined()
   })

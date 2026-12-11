@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from klg_agent.core.config import EmbeddingSettings, LLMSettings, Settings, SettingsStore
 from klg_agent.core.errors import ConfigIncompleteError
+from klg_agent.domain.model_protocols import ModelProtocol
 
 
 @dataclass(frozen=True)
@@ -18,6 +19,8 @@ class EmbeddingConfigInput:
     model: str
     dimension: int
     api_key: str | None = None
+    protocol: ModelProtocol = ModelProtocol.OPENAI_COMPATIBLE
+    api_version: str = ""
 
 
 @dataclass(frozen=True)
@@ -28,6 +31,8 @@ class LLMConfigInput:
     base_url: str
     model: str
     api_key: str | None = None
+    protocol: ModelProtocol = ModelProtocol.OPENAI_COMPATIBLE
+    api_version: str = ""
 
 
 @dataclass(frozen=True)
@@ -77,6 +82,8 @@ class SettingsService:
                 base_url=payload.embedding.base_url,
                 model=payload.embedding.model,
                 dimension=payload.embedding.dimension,
+                protocol=payload.embedding.protocol,
+                api_version=payload.embedding.api_version,
             )
             if payload.embedding.api_key is not None:
                 embedding_values["api_key"] = payload.embedding.api_key
@@ -86,6 +93,8 @@ class SettingsService:
                 provider=payload.llm.provider,
                 base_url=payload.llm.base_url,
                 model=payload.llm.model,
+                protocol=payload.llm.protocol,
+                api_version=payload.llm.api_version,
             )
             if payload.llm.api_key is not None:
                 llm_values["api_key"] = payload.llm.api_key

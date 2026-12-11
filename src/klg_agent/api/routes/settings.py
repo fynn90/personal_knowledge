@@ -6,8 +6,11 @@ from fastapi import APIRouter
 
 from klg_agent.api.dependencies import ContainerDep
 from klg_agent.api.schemas.settings import (
+    ConnectivityTestRequest,
+    ConnectivityTestView,
     SettingsUpdateRequest,
     SettingsView,
+    to_connectivity_view,
     to_settings_view,
 )
 
@@ -47,3 +50,24 @@ async def update_settings(
     """
     settings = await container.settings_service.update(payload.to_input())
     return to_settings_view(settings)
+
+
+@router.post("/connectivity-test", response_model=ConnectivityTestView)
+async def test_connectivity(
+    payload: ConnectivityTestRequest,
+    container: ContainerDep,
+) -> ConnectivityTestView:
+    """按当前表单值测试一次模型服务连通性，不保存配置。
+
+    Args:
+        payload: 当前步骤的表单值；API Key 省略时使用已保存密钥。
+        container: 应用组合根。
+
+    Returns:
+        ConnectivityTestView: 结构化测试结论；失败结论同样返回 200。
+
+    Raises:
+        ConnectivityConfigIncompleteError: 缺少可用密钥或协议必需字段。
+    """
+    outcome = await container.connectivity_service.test(payload.to_input())
+    return to_connectivity_view(outcome)

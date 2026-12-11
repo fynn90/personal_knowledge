@@ -15,17 +15,21 @@ function buildSettings(overrides: {
 } = {}): Settings {
   return {
     embedding: {
+      protocol: 'openai_compatible',
       provider: 'openai_compatible',
       base_url: 'https://api.example.com/v1',
       model: 'text-embedding-3-small',
       dimension: 1536,
+      api_version: '',
       api_key_configured: true,
       ...overrides.embedding,
     },
     llm: {
+      protocol: 'openai_compatible',
       provider: 'openai_compatible',
       base_url: 'https://api.example.com/v1',
       model: 'gpt-4.1-mini',
+      api_version: '',
       api_key_configured: true,
       ...overrides.llm,
     },

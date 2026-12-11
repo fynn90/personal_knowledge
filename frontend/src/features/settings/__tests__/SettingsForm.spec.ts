@@ -9,6 +9,8 @@ import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Settings } from '@/api/settings'
+import BaseSelect from '@/components/BaseSelect.vue'
+import ConnectivityTestPanel from '@/features/settings/ConnectivityTestPanel.vue'
 import SettingsForm from '@/features/settings/SettingsForm.vue'
 import type { SettingsStepKey } from '@/features/settings/steps'
 
@@ -17,25 +19,49 @@ const apiMocks = vi.hoisted(() => ({
   updateSettings: vi.fn(),
 }))
 
+const connectivityMocks = vi.hoisted(() => ({
+  testConnectivity: vi.fn(),
+}))
+
 vi.mock('@/api/settings', () => ({
   getSettings: apiMocks.getSettings,
   updateSettings: apiMocks.updateSettings,
 }))
 
+vi.mock('@/api/connectivity', () => ({
+  testConnectivity: connectivityMocks.testConnectivity,
+}))
+
+/** 构造一次成功的测试结论 */
+function successOutcome() {
+  return {
+    status: 'success',
+    failure: null,
+    configured_dimension: null,
+    actual_dimension: null,
+    empty_content: false,
+    error_detail: null,
+  }
+}
+
 /** 构造配置响应 */
 function buildSettings(apiKeyConfigured = true): Settings {
   return {
     embedding: {
+      protocol: 'openai_compatible',
       provider: 'openai_compatible',
       base_url: 'https://api.example.com/v1',
       model: 'text-embedding-3-small',
       dimension: 1536,
+      api_version: '',
       api_key_configured: apiKeyConfigured,
     },
     llm: {
+      protocol: 'openai_compatible',
       provider: 'openai_compatible',
       base_url: 'https://api.example.com/v1',
       model: 'gpt-4.1-mini',
+      api_version: '',
       api_key_configured: apiKeyConfigured,
     },
   }
@@ -81,9 +107,24 @@ function validateStep(wrapper: VueWrapper, step: 'embedding' | 'llm'): boolean {
   ).validateStep(step)
 }
 
+/** 点击当前步骤的“测试连接”按钮 */
+async function clickTest(wrapper: VueWrapper) {
+  const panel = wrapper.findComponent(ConnectivityTestPanel)
+  await panel.find('button').trigger('click')
+}
+
+/** 通过 BaseSelect 组件修改协议并触发 change */
+async function selectProtocol(wrapper: VueWrapper, value: string) {
+  const select = wrapper.findComponent(BaseSelect)
+  select.vm.$emit('update:modelValue', value)
+  select.vm.$emit('change', value)
+  await nextTick()
+}
+
 beforeEach(() => {
   apiMocks.getSettings.mockReset()
   apiMocks.updateSettings.mockReset()
+  connectivityMocks.testConnectivity.mockReset()
 })
 
 afterEach(() => {
@@ -328,6 +369,303 @@ describe('SettingsForm', () => {
     expect(validateStep(wrapper, 'llm')).toBe(true)
     await nextTick()
     expect(wrapper.text()).not.toContain('请填写 Base URL')
+
+    wrapper.unmount()
+    queryClient.clear()
+  })
+
+  it('步骤内展示测试区，确认页只读且没有测试按钮', async () => {
+    apiMocks.getSettings.mockResolvedValue(buildSettings(true))
+    const { wrapper, queryClient } = mountForm()
+    await waitForForm(wrapper)
+
+    expect(wrapper.findComponent(ConnectivityTestPanel).props('service')).toBe('embedding')
+    expect(wrapper.text()).toContain('测试连接')
+
+    await goToStep(wrapper, 'llm')
+    expect(wrapper.findComponent(ConnectivityTestPanel).props('service')).toBe('llm')
+
+    await goToStep(wrapper, 'review')
+    expect(wrapper.text()).toContain('测试状态')
+    expect(wrapper.text()).toContain('未测试')
+    expect(wrapper.findAll('button').some((button) => button.text() === '测试连接')).toBe(
+      false,
+    )
+
+    wrapper.unmount()
+    queryClient.clear()
+  })
+
+  it('Embedding 协议不含 Anthropic，LLM 包含全部六项', async () => {
+    apiMocks.getSettings.mockResolvedValue(buildSettings(true))
+    const { wrapper, queryClient } = mountForm()
+    await waitForForm(wrapper)
+
+    const embeddingOptions = wrapper
+      .findComponent(BaseSelect)
+      .props('options') as Array<{ value: string; label: string }>
+    expect(embeddingOptions.map((option) => option.label)).not.toContain(
+      'Anthropic（仅对话）',
+    )
+
+    await goToStep(wrapper, 'llm')
+    const llmOptions = wrapper
+      .findComponent(BaseSelect)
+      .props('options') as Array<{ value: string; label: string }>
+    expect(llmOptions.map((option) => option.label)).toContain('Anthropic（仅对话）')
+    expect(llmOptions).toHaveLength(6)
+
+    wrapper.unmount()
+    queryClient.clear()
+  })
+
+  it('选择 Azure 时显示并校验 API 版本，切换其他协议后隐藏', async () => {
+    apiMocks.getSettings.mockResolvedValue(buildSettings(true))
+    const { wrapper, queryClient } = mountForm()
+    await waitForForm(wrapper)
+
+    await selectProtocol(wrapper, 'azure_openai')
+
+    expect(wrapper.find('#embedding-api-version').exists()).toBe(true)
+    expect(validateStep(wrapper, 'embedding')).toBe(false)
+    await nextTick()
+    expect(wrapper.text()).toContain('请填写 API 版本')
+
+    await selectProtocol(wrapper, 'openai_compatible')
+    expect(wrapper.find('#embedding-api-version').exists()).toBe(false)
+
+    wrapper.unmount()
+    queryClient.clear()
+  })
+
+  it('供应商留空仍通过校验，保存载荷中为空', async () => {
+    apiMocks.getSettings.mockResolvedValue(buildSettings(true))
+    apiMocks.updateSettings.mockResolvedValue(buildSettings(true))
+    const { wrapper, queryClient } = mountForm()
+    await waitForForm(wrapper)
+
+    await wrapper.find('#embedding-provider').setValue('')
+    expect(validateStep(wrapper, 'embedding')).toBe(true)
+
+    submit(wrapper)
+    await vi.waitFor(() => expect(apiMocks.updateSettings).toHaveBeenCalledTimes(1))
+
+    const payload = apiMocks.updateSettings.mock.calls[0]?.[0] as {
+      embedding: { provider: string; protocol: string }
+    }
+    expect(payload.embedding.provider).toBe('')
+    expect(payload.embedding.protocol).toBe('openai_compatible')
+
+    wrapper.unmount()
+    queryClient.clear()
+  })
+
+  it('切换协议时按默认值替换 Base URL，自定义地址保持不变', async () => {
+    const settings = buildSettings(true)
+    settings.embedding.base_url = 'https://api.openai.com/v1'
+    apiMocks.getSettings.mockResolvedValue(settings)
+    const { wrapper, queryClient } = mountForm()
+    await waitForForm(wrapper)
+
+    await selectProtocol(wrapper, 'dashscope_native')
+    expect(
+      (wrapper.find('#embedding-base-url').element as HTMLInputElement).value,
+    ).toBe('https://dashscope.aliyuncs.com/api/v1')
+
+    await wrapper.find('#embedding-base-url').setValue('https://my-gateway.example.com/v1')
+    await selectProtocol(wrapper, 'cohere_native')
+    expect(
+      (wrapper.find('#embedding-base-url').element as HTMLInputElement).value,
+    ).toBe('https://my-gateway.example.com/v1')
+
+    wrapper.unmount()
+    queryClient.clear()
+  })
+
+  it('字段不完整时点击测试只校验，不发起请求', async () => {
+    apiMocks.getSettings.mockResolvedValue(buildSettings(true))
+    const { wrapper, queryClient } = mountForm()
+    await waitForForm(wrapper)
+
+    await wrapper.find('#embedding-base-url').setValue('')
+    await clickTest(wrapper)
+    await flushPromises()
+
+    expect(connectivityMocks.testConnectivity).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('请填写 Base URL')
+    const events = wrapper.emitted('validation-error') as [string | null][] | undefined
+    expect(events?.at(-1)?.[0]).toBe('请补全当前步骤的必填项后再测试。')
+
+    wrapper.unmount()
+    queryClient.clear()
+  })
+
+  it('字段完整时点击测试使用当前表单值，密钥留空不发送', async () => {
+    apiMocks.getSettings.mockResolvedValue(buildSettings(true))
+    connectivityMocks.testConnectivity.mockResolvedValue(successOutcome())
+    const { wrapper, queryClient } = mountForm()
+    await waitForForm(wrapper)
+
+    await clickTest(wrapper)
+    await vi.waitFor(() =>
+      expect(connectivityMocks.testConnectivity).toHaveBeenCalledTimes(1),
+    )
+
+    const payload = connectivityMocks.testConnectivity.mock.calls[0]?.[0] as Record<
+      string,
+      unknown
+    >
+    expect(payload.protocol).toBe('openai_compatible')
+    expect(payload.base_url).toBe('https://api.example.com/v1')
+    expect(payload.dimension).toBe(1536)
+    expect(payload.api_version).toBe('')
+    expect('api_key' in payload).toBe(false)
+
+    wrapper.unmount()
+    queryClient.clear()
+  })
+
+  it('成功后修改本组字段失效，改回后恢复且不新增请求', async () => {
+    apiMocks.getSettings.mockResolvedValue(buildSettings(true))
+    connectivityMocks.testConnectivity.mockResolvedValue(successOutcome())
+    const { wrapper, queryClient } = mountForm()
+    await waitForForm(wrapper)
+
+    await clickTest(wrapper)
+    await flushPromises()
+    expect(wrapper.text()).toContain('连接正常')
+
+    await wrapper.find('#embedding-base-url').setValue('https://changed.example.com/v1')
+    await nextTick()
+    expect(wrapper.text()).toContain('未测试')
+    expect(wrapper.text()).toContain('配置已修改，测试结果已失效')
+
+    await wrapper.find('#embedding-base-url').setValue('https://api.example.com/v1')
+    await nextTick()
+    expect(wrapper.text()).toContain('连接正常')
+    expect(connectivityMocks.testConnectivity).toHaveBeenCalledTimes(1)
+
+    wrapper.unmount()
+    queryClient.clear()
+  })
+
+  it('只修改供应商标识不使结果失效', async () => {
+    apiMocks.getSettings.mockResolvedValue(buildSettings(true))
+    connectivityMocks.testConnectivity.mockResolvedValue(successOutcome())
+    const { wrapper, queryClient } = mountForm()
+    await waitForForm(wrapper)
+
+    await clickTest(wrapper)
+    await flushPromises()
+    await wrapper.find('#embedding-provider').setValue('custom-label')
+    await nextTick()
+
+    expect(wrapper.text()).toContain('连接正常')
+
+    wrapper.unmount()
+    queryClient.clear()
+  })
+
+  it('修改 LLM 字段不影响 Embedding 结果', async () => {
+    apiMocks.getSettings.mockResolvedValue(buildSettings(true))
+    connectivityMocks.testConnectivity.mockResolvedValue(successOutcome())
+    const { wrapper, queryClient } = mountForm()
+    await waitForForm(wrapper)
+
+    await clickTest(wrapper)
+    await flushPromises()
+    await goToStep(wrapper, 'llm')
+    await wrapper.find('#llm-model').setValue('other-llm')
+    await goToStep(wrapper, 'embedding')
+
+    expect(wrapper.text()).toContain('连接正常')
+
+    wrapper.unmount()
+    queryClient.clear()
+  })
+
+  it('在途修改字段后返回的结果被丢弃', async () => {
+    apiMocks.getSettings.mockResolvedValue(buildSettings(true))
+    let resolveRun: (value: unknown) => void = () => {}
+    connectivityMocks.testConnectivity.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveRun = resolve
+        }),
+    )
+    const { wrapper, queryClient } = mountForm()
+    await waitForForm(wrapper)
+
+    await clickTest(wrapper)
+    await nextTick()
+    await wrapper.find('#embedding-base-url').setValue('https://changed.example.com/v1')
+    resolveRun(successOutcome())
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('配置已修改，测试结果已失效')
+    expect(wrapper.findComponent(ConnectivityTestPanel).text()).toContain('未测试')
+
+    wrapper.unmount()
+    queryClient.clear()
+  })
+
+  it('测试中重复点击只发起一次请求', async () => {
+    apiMocks.getSettings.mockResolvedValue(buildSettings(true))
+    connectivityMocks.testConnectivity.mockImplementation(() => new Promise(() => {}))
+    const { wrapper, queryClient } = mountForm()
+    await waitForForm(wrapper)
+
+    const panel = wrapper.findComponent(ConnectivityTestPanel)
+    await panel.find('button').trigger('click')
+    await nextTick()
+    await panel.find('button').trigger('click')
+    await nextTick()
+
+    expect(connectivityMocks.testConnectivity).toHaveBeenCalledTimes(1)
+    expect(panel.find('button').attributes('disabled')).toBeDefined()
+
+    wrapper.unmount()
+    queryClient.clear()
+  })
+
+  it('测试失败仍可保存，且保存载荷不含测试字段', async () => {
+    apiMocks.getSettings.mockResolvedValue(buildSettings(true))
+    apiMocks.updateSettings.mockResolvedValue(buildSettings(true))
+    connectivityMocks.testConnectivity.mockResolvedValue({
+      status: 'failure',
+      failure: 'auth',
+      configured_dimension: null,
+      actual_dimension: null,
+      empty_content: false,
+      error_detail: null,
+    })
+    const { wrapper, queryClient } = mountForm()
+    await waitForForm(wrapper)
+
+    await clickTest(wrapper)
+    await flushPromises()
+    expect(wrapper.text()).toContain('鉴权失败')
+
+    submit(wrapper)
+    await vi.waitFor(() => expect(apiMocks.updateSettings).toHaveBeenCalledTimes(1))
+    const payload = apiMocks.updateSettings.mock.calls[0]?.[0] as Record<string, unknown>
+    expect('status' in payload).toBe(false)
+
+    wrapper.unmount()
+    queryClient.clear()
+  })
+
+  it('测试不产生未保存修改', async () => {
+    apiMocks.getSettings.mockResolvedValue(buildSettings(true))
+    connectivityMocks.testConnectivity.mockResolvedValue(successOutcome())
+    const { wrapper, queryClient } = mountForm()
+    await waitForForm(wrapper)
+
+    await clickTest(wrapper)
+    await flushPromises()
+
+    const events = wrapper.emitted('dirty-change') as [boolean][] | undefined
+    expect(events?.at(-1)?.[0]).toBe(false)
 
     wrapper.unmount()
     queryClient.clear()

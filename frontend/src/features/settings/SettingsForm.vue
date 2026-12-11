@@ -13,6 +13,10 @@
 import { useMutation, useQueryClient } from '@tanstack/vue-query'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 
+import type {
+  ConnectivityTestRequest,
+  ModelProtocol,
+} from '@/api/connectivity'
 import { updateSettings, type Settings, type SettingsUpdate } from '@/api/settings'
 import FormField from '@/components/FormField.vue'
 import {
@@ -20,7 +24,19 @@ import {
   type ModelServiceField,
   type ModelServiceKey,
 } from '@/composables/useSettings'
+import ConnectivityTestPanel from '@/features/settings/ConnectivityTestPanel.vue'
+import {
+  buildConnectivitySnapshot,
+  failureCopy,
+} from '@/features/settings/connectivity'
+import ServiceConfigFields from '@/features/settings/ServiceConfigFields.vue'
+import SettingsReviewStep from '@/features/settings/SettingsReviewStep.vue'
+import {
+  protocolOption,
+  protocolOptionsFor,
+} from '@/features/settings/protocols'
 import type { SettingsStepKey } from '@/features/settings/steps'
+import { useConnectivityTest } from '@/features/settings/useConnectivityTest'
 import { useToastStore } from '@/stores/toast'
 
 withDefaults(
@@ -73,29 +89,31 @@ const loadErrorMessage = computed(
   () => loadError.value?.message || '请确认本地服务已启动，然后重试。',
 )
 
-/** 供应商字段说明 */
-const PROVIDER_HINT =
-  '接口协议类型；兼容 OpenAI 协议时保持默认 openai_compatible，OpenAI 官方可填 openai。'
-
-/** Base URL 字段说明 */
-const BASE_URL_HINT =
-  '模型服务的接口地址，程序会把请求发送到这里；请填写服务商 API 文档中的地址。'
-
 /** 供应商标识只允许字母、数字、下划线或中划线 */
 const PROVIDER_PATTERN = /^[a-zA-Z0-9_-]+$/
 
 const form = reactive({
   embedding: {
-    provider: 'openai_compatible',
+    protocol: 'openai_compatible' as ModelProtocol,
+    provider: '',
     base_url: '',
     model: '',
     dimension: 1536,
+    api_version: '',
   },
   llm: {
-    provider: 'openai_compatible',
+    protocol: 'openai_compatible' as ModelProtocol,
+    provider: '',
     base_url: '',
     model: '',
+    api_version: '',
   },
+})
+
+/** 记录上一协议，用于判断 Base URL 是否仍是默认值 */
+const previousProtocol = reactive<Record<ModelServiceKey, ModelProtocol>>({
+  embedding: 'openai_compatible',
+  llm: 'openai_compatible',
 })
 
 const embeddingApiKey = ref('')
@@ -119,16 +137,22 @@ function serializeForm(): string {
  */
 function applySettings(value: Settings) {
   Object.assign(form.embedding, {
+    protocol: value.embedding.protocol,
     provider: value.embedding.provider,
     base_url: value.embedding.base_url,
     model: value.embedding.model,
     dimension: value.embedding.dimension,
+    api_version: value.embedding.api_version,
   })
   Object.assign(form.llm, {
+    protocol: value.llm.protocol,
     provider: value.llm.provider,
     base_url: value.llm.base_url,
     model: value.llm.model,
+    api_version: value.llm.api_version,
   })
+  previousProtocol.embedding = value.embedding.protocol
+  previousProtocol.llm = value.llm.protocol
   embeddingApiKey.value = ''
   llmApiKey.value = ''
   baseline.value = serializeForm()
@@ -147,9 +171,11 @@ const llmApiKeyConfigured = computed(
 )
 
 const FIELD_LABELS: Record<ModelServiceField, string> = {
+  protocol: '协议',
   base_url: 'Base URL',
   model: '模型名称',
   api_key: 'API Key',
+  api_version: 'API 版本',
 }
 
 /** 把缺失字段转换为界面文案；没有缺失时返回空字符串 */
@@ -158,13 +184,39 @@ function formatFieldList(fields: ModelServiceField[]): string {
   return `缺少：${fields.map((field) => FIELD_LABELS[field]).join('、')}`
 }
 
+/** 协议是否属于当前服务可选项（Embedding 不允许 Anthropic） */
+function isProtocolAllowed(
+  service: ModelServiceKey,
+  protocol: ModelProtocol,
+): boolean {
+  return protocolOptionsFor(service).some((item) => item.value === protocol)
+}
+
+/** 判断当前协议是否要求 API 版本 */
+function requiresApiVersion(protocol: ModelProtocol): boolean {
+  return protocolOption(protocol).requiresApiVersion
+}
+
+/** 供应商可选：留空合法，非空时必须符合字符规则 */
+function isProviderValid(value: string): boolean {
+  const normalized = value.trim()
+  return !normalized || PROVIDER_PATTERN.test(normalized)
+}
+
 /** 当前 Embedding 表单缺失字段：随输入实时更新 */
 const embeddingFormMissingText = computed(() => {
   const fields: ModelServiceField[] = []
+  if (!isProtocolAllowed('embedding', form.embedding.protocol)) fields.push('protocol')
   if (!form.embedding.base_url.trim() || !isValidBaseUrl(form.embedding.base_url)) {
     fields.push('base_url')
   }
   if (!form.embedding.model.trim()) fields.push('model')
+  if (
+    requiresApiVersion(form.embedding.protocol) &&
+    !form.embedding.api_version.trim()
+  ) {
+    fields.push('api_version')
+  }
   if (!embeddingApiKeyConfigured.value && !embeddingApiKey.value.trim()) {
     fields.push('api_key')
   }
@@ -174,10 +226,14 @@ const embeddingFormMissingText = computed(() => {
 /** 当前 LLM 表单缺失字段：随输入实时更新 */
 const llmFormMissingText = computed(() => {
   const fields: ModelServiceField[] = []
+  if (!isProtocolAllowed('llm', form.llm.protocol)) fields.push('protocol')
   if (!form.llm.base_url.trim() || !isValidBaseUrl(form.llm.base_url)) {
     fields.push('base_url')
   }
   if (!form.llm.model.trim()) fields.push('model')
+  if (requiresApiVersion(form.llm.protocol) && !form.llm.api_version.trim()) {
+    fields.push('api_version')
+  }
   if (!llmApiKeyConfigured.value && !llmApiKey.value.trim()) {
     fields.push('api_key')
   }
@@ -187,21 +243,27 @@ const llmFormMissingText = computed(() => {
 /** 当前表单输入是否完整：用于步骤状态与确认页，与已保存配置状态区分 */
 const embeddingFormConfigured = computed(
   () =>
-    PROVIDER_PATTERN.test(form.embedding.provider.trim()) &&
+    isProtocolAllowed('embedding', form.embedding.protocol) &&
+    isProviderValid(form.embedding.provider) &&
     Boolean(form.embedding.base_url.trim()) &&
     isValidBaseUrl(form.embedding.base_url) &&
     Boolean(form.embedding.model.trim()) &&
     Number.isInteger(Number(form.embedding.dimension)) &&
     Number(form.embedding.dimension) > 0 &&
     Number(form.embedding.dimension) <= 65536 &&
+    (!requiresApiVersion(form.embedding.protocol) ||
+      Boolean(form.embedding.api_version.trim())) &&
     (embeddingApiKeyConfigured.value || Boolean(embeddingApiKey.value.trim())),
 )
 const llmFormConfigured = computed(
   () =>
-    PROVIDER_PATTERN.test(form.llm.provider.trim()) &&
+    isProtocolAllowed('llm', form.llm.protocol) &&
+    isProviderValid(form.llm.provider) &&
     Boolean(form.llm.base_url.trim()) &&
     isValidBaseUrl(form.llm.base_url) &&
     Boolean(form.llm.model.trim()) &&
+    (!requiresApiVersion(form.llm.protocol) ||
+      Boolean(form.llm.api_version.trim())) &&
     (llmApiKeyConfigured.value || Boolean(llmApiKey.value.trim())),
 )
 
@@ -226,9 +288,30 @@ function clearValidationMessage() {
   emit('validation-error', null)
 }
 
-/** 用户修改任意输入后清除旧摘要 */
+/** 用户修改任意输入：清除旧摘要，并中止已失效的在途测试 */
 function handleInput() {
   clearValidationMessage()
+  connectivity.cancelIfStale('embedding')
+  connectivity.cancelIfStale('llm')
+}
+
+/**
+ * 切换协议：Base URL 为空或仍是上一协议默认值时，替换为新协议默认值。
+ *
+ * 自定义地址、模型与密钥保持不变；已有测试结果会因快照变化而失效。
+ */
+function handleProtocolChange(service: ModelServiceKey) {
+  const target = service === 'embedding' ? form.embedding : form.llm
+  const previous = protocolOption(previousProtocol[service])
+  const next = protocolOption(target.protocol)
+  const currentBase = target.base_url.trim()
+  if (!currentBase || currentBase === previous.defaultBaseUrl) {
+    target.base_url = next.defaultBaseUrl
+  }
+  previousProtocol[service] = target.protocol
+  clearValidationMessage()
+  clearErrors()
+  connectivity.cancelIfStale(service)
 }
 
 /** 配置已加载、没有读取错误且不在刷新中时才允许保存 */
@@ -275,6 +358,90 @@ watch(
   { immediate: true },
 )
 
+// 测试状态完全在表单内部：不参与 dirty、saving、ready 与保存流程。
+const connectivity = useConnectivityTest({
+  snapshotOf: (service) =>
+    service === 'embedding'
+      ? buildConnectivitySnapshot({
+          protocol: form.embedding.protocol,
+          baseUrl: form.embedding.base_url,
+          model: form.embedding.model,
+          dimension: Number(form.embedding.dimension),
+          apiVersion: form.embedding.api_version,
+          apiKeyInput: embeddingApiKey.value,
+          apiKeyConfigured: embeddingApiKeyConfigured.value,
+        })
+      : buildConnectivitySnapshot({
+          protocol: form.llm.protocol,
+          baseUrl: form.llm.base_url,
+          model: form.llm.model,
+          apiVersion: form.llm.api_version,
+          apiKeyInput: llmApiKey.value,
+          apiKeyConfigured: llmApiKeyConfigured.value,
+        }),
+  canRun: () => ready.value && !isSaving.value,
+})
+
+const embeddingDisplay = computed(() => connectivity.display('embedding'))
+const llmDisplay = computed(() => connectivity.display('llm'))
+
+/** 用当前表单值构造测试请求；密钥留空时不发送，由后端取已保存密钥 */
+function buildConnectivityRequest(service: ModelServiceKey): ConnectivityTestRequest {
+  if (service === 'embedding') {
+    const payload: ConnectivityTestRequest = {
+      service,
+      protocol: form.embedding.protocol,
+      provider: form.embedding.provider.trim() || undefined,
+      base_url: form.embedding.base_url.trim(),
+      model: form.embedding.model.trim(),
+      api_version: form.embedding.api_version.trim(),
+      dimension: Number(form.embedding.dimension),
+    }
+    if (embeddingApiKey.value.trim()) payload.api_key = embeddingApiKey.value.trim()
+    return payload
+  }
+  const payload: ConnectivityTestRequest = {
+    service,
+    protocol: form.llm.protocol,
+    provider: form.llm.provider.trim() || undefined,
+    base_url: form.llm.base_url.trim(),
+    model: form.llm.model.trim(),
+    api_version: form.llm.api_version.trim(),
+  }
+  if (llmApiKey.value.trim()) payload.api_key = llmApiKey.value.trim()
+  return payload
+}
+
+/** 点击“测试连接”：先按“下一步”同一规则校验，再发起一次测试 */
+async function runConnectivityTest(service: ModelServiceKey) {
+  if (!ready.value || isSaving.value) return
+
+  resetSaveError()
+  clearValidationMessage()
+  clearErrors()
+
+  const valid = service === 'embedding' ? validateEmbedding() : validateLlm()
+  if (!valid) {
+    // 与“下一步”同一套字段校验，但摘要文案用于测试场景
+    validationMessage.value = '请补全当前步骤的必填项后再测试。'
+    emit('validation-error', validationMessage.value)
+    nextTick(focusFirstError)
+    return
+  }
+
+  await connectivity.run(service, buildConnectivityRequest(service))
+}
+
+/** 确认页只读测试状态；测试中与失效都按“未测试”展示 */
+function reviewTestLabel(service: ModelServiceKey): string {
+  const display = connectivity.display(service)
+  if (display.status === 'success') return '连接正常'
+  if (display.status === 'failure' && display.outcome?.failure) {
+    return `连接失败：${failureCopy(display.outcome.failure, display.outcome).title}`
+  }
+  return '未测试'
+}
+
 /** 清空当前校验错误 */
 function clearErrors() {
   errors.value = {}
@@ -295,9 +462,11 @@ function isValidBaseUrl(value: string): boolean {
 function validateEmbedding(): boolean {
   const embedding = form.embedding
 
-  if (!embedding.provider.trim()) {
-    errors.value['embedding-provider'] = '请填写供应商'
-  } else if (!PROVIDER_PATTERN.test(embedding.provider.trim())) {
+  if (!isProtocolAllowed('embedding', embedding.protocol)) {
+    errors.value['embedding-protocol'] = '该协议不支持 Embedding，请选择其他协议'
+  }
+
+  if (!isProviderValid(embedding.provider)) {
     errors.value['embedding-provider'] = '供应商只能包含字母、数字、下划线或中划线'
   }
 
@@ -316,6 +485,10 @@ function validateEmbedding(): boolean {
     errors.value['embedding-dimension'] = '向量维度必须是正整数'
   }
 
+  if (requiresApiVersion(embedding.protocol) && !embedding.api_version.trim()) {
+    errors.value['embedding-api-version'] = '请填写 API 版本'
+  }
+
   if (!embeddingApiKeyConfigured.value && !embeddingApiKey.value.trim()) {
     errors.value['embedding-api-key'] = '请输入 API Key'
   }
@@ -332,9 +505,11 @@ function validateEmbedding(): boolean {
 function validateLlm(): boolean {
   const llm = form.llm
 
-  if (!llm.provider.trim()) {
-    errors.value['llm-provider'] = '请填写供应商'
-  } else if (!PROVIDER_PATTERN.test(llm.provider.trim())) {
+  if (!isProtocolAllowed('llm', llm.protocol)) {
+    errors.value['llm-protocol'] = '请选择有效的协议'
+  }
+
+  if (!isProviderValid(llm.provider)) {
     errors.value['llm-provider'] = '供应商只能包含字母、数字、下划线或中划线'
   }
 
@@ -346,6 +521,10 @@ function validateLlm(): boolean {
 
   if (!llm.model.trim()) {
     errors.value['llm-model'] = '请填写模型名称'
+  }
+
+  if (requiresApiVersion(llm.protocol) && !llm.api_version.trim()) {
+    errors.value['llm-api-version'] = '请填写 API 版本'
   }
 
   if (!llmApiKeyConfigured.value && !llmApiKey.value.trim()) {
@@ -404,15 +583,19 @@ function focusFirstError() {
 function buildPayload(): SettingsUpdate {
   const payload: SettingsUpdate = {
     embedding: {
+      protocol: form.embedding.protocol,
       provider: form.embedding.provider.trim(),
       base_url: form.embedding.base_url.trim(),
       model: form.embedding.model.trim(),
       dimension: Number(form.embedding.dimension),
+      api_version: form.embedding.api_version.trim(),
     },
     llm: {
+      protocol: form.llm.protocol,
       provider: form.llm.provider.trim(),
       base_url: form.llm.base_url.trim(),
       model: form.llm.model.trim(),
+      api_version: form.llm.api_version.trim(),
     },
   }
 
@@ -540,104 +723,21 @@ defineExpose({
           </span>
         </header>
 
-        <div class="mt-4 grid gap-4 sm:grid-cols-2">
-          <FormField
-            label="供应商"
-            for-id="embedding-provider"
-            :error="errors['embedding-provider']"
-            :hint="PROVIDER_HINT"
-            v-slot="{ invalid, described }"
-          >
-            <input
-              id="embedding-provider"
-              v-model="form.embedding.provider"
-              type="text"
-              placeholder="openai_compatible"
-              class="input"
-              :aria-invalid="invalid"
-              :aria-describedby="described"
-            />
-          </FormField>
+        <ServiceConfigFields
+          service="embedding"
+          :model="form.embedding"
+          :errors="errors"
+          v-model:api-key="embeddingApiKey"
+          :api-key-configured="embeddingApiKeyConfigured"
+          @protocol-change="handleProtocolChange('embedding')"
+        />
 
-          <FormField
-            label="向量维度"
-            for-id="embedding-dimension"
-            :error="errors['embedding-dimension']"
-            hint="模型输出向量的长度，必须与模型真实维度一致；填错会导致检索结果异常。"
-            v-slot="{ invalid, described }"
-          >
-            <input
-              id="embedding-dimension"
-              v-model.number="form.embedding.dimension"
-              type="number"
-              min="1"
-              max="65536"
-              class="input"
-              :aria-invalid="invalid"
-              :aria-describedby="described"
-            />
-          </FormField>
-
-          <FormField
-            label="Base URL"
-            for-id="embedding-base-url"
-            :error="errors['embedding-base-url']"
-            :hint="BASE_URL_HINT"
-            class="sm:col-span-2"
-            v-slot="{ invalid, described }"
-          >
-            <input
-              id="embedding-base-url"
-              v-model="form.embedding.base_url"
-              type="url"
-              placeholder="https://api.openai.com/v1"
-              class="input"
-              :aria-invalid="invalid"
-              :aria-describedby="described"
-            />
-          </FormField>
-
-          <FormField
-            label="模型名称"
-            for-id="embedding-model"
-            :error="errors['embedding-model']"
-            hint="要调用的 Embedding 模型；名称错误或账号无权访问会导致调用失败。"
-            v-slot="{ invalid, described }"
-          >
-            <input
-              id="embedding-model"
-              v-model="form.embedding.model"
-              type="text"
-              placeholder="text-embedding-3-small"
-              class="input"
-              :aria-invalid="invalid"
-              :aria-describedby="described"
-            />
-          </FormField>
-
-          <FormField
-            label="API Key"
-            for-id="embedding-api-key"
-            :error="errors['embedding-api-key']"
-            :hint="
-              embeddingApiKeyConfigured
-                ? '已配置；留空保持原密钥'
-                : '在服务商控制台创建；只保存在本机，不会回显。'
-            "
-            v-slot="{ invalid, described }"
-          >
-            <input
-              id="embedding-api-key"
-              v-model="embeddingApiKey"
-              type="password"
-              autocomplete="new-password"
-              :placeholder="embeddingApiKeyConfigured ? '已配置，留空保持不变' : '请输入 API Key'"
-              class="input"
-              :aria-invalid="invalid"
-              :aria-describedby="described"
-            />
-          </FormField>
-        </div>
+        <ConnectivityTestPanel
+          service="embedding"
+          :display="embeddingDisplay"
+          :disabled="!ready || isSaving"
+          @test="runConnectivityTest('embedding')"
+        />
       </section>
 
       <section
@@ -674,216 +774,35 @@ defineExpose({
           </span>
         </header>
 
-        <div class="mt-4 grid gap-4 sm:grid-cols-2">
-          <FormField
-            label="供应商"
-            for-id="llm-provider"
-            :error="errors['llm-provider']"
-            :hint="PROVIDER_HINT"
-            v-slot="{ invalid, described }"
-          >
-            <input
-              id="llm-provider"
-              v-model="form.llm.provider"
-              type="text"
-              placeholder="openai_compatible"
-              class="input"
-              :aria-invalid="invalid"
-              :aria-describedby="described"
-            />
-          </FormField>
+        <ServiceConfigFields
+          service="llm"
+          :model="form.llm"
+          :errors="errors"
+          v-model:api-key="llmApiKey"
+          :api-key-configured="llmApiKeyConfigured"
+          @protocol-change="handleProtocolChange('llm')"
+        />
 
-          <FormField
-            label="模型名称"
-            for-id="llm-model"
-            :error="errors['llm-model']"
-            hint="要调用的对话模型；名称错误或账号无权访问会导致调用失败。"
-            v-slot="{ invalid, described }"
-          >
-            <input
-              id="llm-model"
-              v-model="form.llm.model"
-              type="text"
-              placeholder="gpt-4.1-mini"
-              class="input"
-              :aria-invalid="invalid"
-              :aria-describedby="described"
-            />
-          </FormField>
-
-          <FormField
-            label="Base URL"
-            for-id="llm-base-url"
-            :error="errors['llm-base-url']"
-            :hint="BASE_URL_HINT"
-            class="sm:col-span-2"
-            v-slot="{ invalid, described }"
-          >
-            <input
-              id="llm-base-url"
-              v-model="form.llm.base_url"
-              type="url"
-              placeholder="https://api.openai.com/v1"
-              class="input"
-              :aria-invalid="invalid"
-              :aria-describedby="described"
-            />
-          </FormField>
-
-          <FormField
-            label="API Key"
-            for-id="llm-api-key"
-            :error="errors['llm-api-key']"
-            :hint="
-              llmApiKeyConfigured
-                ? '已配置；留空保持原密钥'
-                : '在服务商控制台创建；只保存在本机，不会回显。'
-            "
-            class="sm:col-span-2"
-            v-slot="{ invalid, described }"
-          >
-            <input
-              id="llm-api-key"
-              v-model="llmApiKey"
-              type="password"
-              autocomplete="new-password"
-              :placeholder="llmApiKeyConfigured ? '已配置，留空保持不变' : '请输入 API Key'"
-              class="input"
-              :aria-invalid="invalid"
-              :aria-describedby="described"
-            />
-          </FormField>
-        </div>
+        <ConnectivityTestPanel
+          service="llm"
+          :display="llmDisplay"
+          :disabled="!ready || isSaving"
+          @test="runConnectivityTest('llm')"
+        />
       </section>
 
-      <div v-else class="step-panel space-y-5">
-        <section class="rounded-xl border border-ink-200 bg-white p-4">
-          <header class="flex flex-wrap items-start justify-between gap-3">
-            <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-2">
-                <h3 class="text-base font-semibold tracking-tight text-ink-900">
-                  Embedding 模型服务
-                </h3>
-                <span
-                  class="rounded-full bg-brand-50 px-2 py-0.5 text-xs font-medium text-brand-700"
-                >
-                  必需
-                </span>
-              </div>
-              <p class="mt-1 text-sm text-ink-500">用于文档索引与知识库检索。</p>
-            </div>
-
-            <div class="flex shrink-0 items-center gap-3">
-              <span
-                class="rounded-full px-3 py-1 text-xs font-medium"
-                :class="
-                  embeddingFormConfigured
-                    ? 'bg-success-50 text-success-700'
-                    : 'bg-warning-50 text-warning-700'
-                "
-              >
-                {{ embeddingFormConfigured ? '已填写完整' : '未填写完整' }}
-              </span>
-              <button
-                type="button"
-                class="rounded px-2 py-1 text-sm font-medium text-brand-700 transition hover:bg-brand-50 hover:text-brand-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
-                @click="emit('edit-step', 'embedding')"
-              >
-                修改
-              </button>
-            </div>
-          </header>
-
-          <dl class="mt-4 grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
-            <div>
-              <dt class="text-xs text-ink-500">供应商</dt>
-              <dd class="mt-0.5 break-all text-ink-900">{{ form.embedding.provider || '—' }}</dd>
-            </div>
-            <div>
-              <dt class="text-xs text-ink-500">向量维度</dt>
-              <dd class="mt-0.5 text-ink-900">{{ form.embedding.dimension || '—' }}</dd>
-            </div>
-            <div class="sm:col-span-2">
-              <dt class="text-xs text-ink-500">Base URL</dt>
-              <dd class="mt-0.5 break-all text-ink-900">{{ form.embedding.base_url || '—' }}</dd>
-            </div>
-            <div>
-              <dt class="text-xs text-ink-500">模型名称</dt>
-              <dd class="mt-0.5 break-all text-ink-900">{{ form.embedding.model || '—' }}</dd>
-            </div>
-            <div>
-              <dt class="text-xs text-ink-500">API Key</dt>
-              <dd class="mt-0.5 text-ink-900">{{ embeddingApiKeyLabel }}</dd>
-            </div>
-          </dl>
-        </section>
-
-        <section class="rounded-xl border border-ink-200 bg-white p-4">
-          <header class="flex flex-wrap items-start justify-between gap-3">
-            <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-2">
-                <h3 class="text-base font-semibold tracking-tight text-ink-900">
-                  LLM 模型服务
-                </h3>
-                <span
-                  class="rounded-full bg-brand-50 px-2 py-0.5 text-xs font-medium text-brand-700"
-                >
-                  必需
-                </span>
-              </div>
-              <p class="mt-1 text-sm text-ink-500">用于 Agent 问题理解与答案生成。</p>
-            </div>
-
-            <div class="flex shrink-0 items-center gap-3">
-              <span
-                class="rounded-full px-3 py-1 text-xs font-medium"
-                :class="
-                  llmFormConfigured
-                    ? 'bg-success-50 text-success-700'
-                    : 'bg-warning-50 text-warning-700'
-                "
-              >
-                {{ llmFormConfigured ? '已填写完整' : '未填写完整' }}
-              </span>
-              <button
-                type="button"
-                class="rounded px-2 py-1 text-sm font-medium text-brand-700 transition hover:bg-brand-50 hover:text-brand-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
-                @click="emit('edit-step', 'llm')"
-              >
-                修改
-              </button>
-            </div>
-          </header>
-
-          <dl class="mt-4 grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
-            <div>
-              <dt class="text-xs text-ink-500">供应商</dt>
-              <dd class="mt-0.5 break-all text-ink-900">{{ form.llm.provider || '—' }}</dd>
-            </div>
-            <div>
-              <dt class="text-xs text-ink-500">模型名称</dt>
-              <dd class="mt-0.5 break-all text-ink-900">{{ form.llm.model || '—' }}</dd>
-            </div>
-            <div class="sm:col-span-2">
-              <dt class="text-xs text-ink-500">Base URL</dt>
-              <dd class="mt-0.5 break-all text-ink-900">{{ form.llm.base_url || '—' }}</dd>
-            </div>
-            <div>
-              <dt class="text-xs text-ink-500">API Key</dt>
-              <dd class="mt-0.5 text-ink-900">{{ llmApiKeyLabel }}</dd>
-            </div>
-          </dl>
-        </section>
-
-        <div
-          class="rounded-xl border border-ink-200 bg-ink-50 px-4 py-3 text-xs leading-5 text-ink-600"
-        >
-          <p>保存只校验填写格式，不会验证模型是否可用。</p>
-          <p class="mt-1">
-            调用模型时，文档片段和问题会发送到配置的服务地址；API Key 只保存在本机，不会回显。
-          </p>
-        </div>
-      </div>
+      <SettingsReviewStep
+        v-else
+        :embedding="form.embedding"
+        :llm="form.llm"
+        :embedding-configured="embeddingFormConfigured"
+        :llm-configured="llmFormConfigured"
+        :embedding-api-key-label="embeddingApiKeyLabel"
+        :llm-api-key-label="llmApiKeyLabel"
+        :embedding-test-label="reviewTestLabel('embedding')"
+        :llm-test-label="reviewTestLabel('llm')"
+        @edit="emit('edit-step', $event)"
+      />
     </form>
   </div>
 </template>

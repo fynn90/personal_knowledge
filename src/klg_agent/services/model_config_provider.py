@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from klg_agent.core.errors import ImportConfigIncompleteError
 from klg_agent.domain.document import ModelConfigSnapshot, ServiceConfig
+from klg_agent.domain.model_protocols import ModelProtocol
 from klg_agent.services.settings_service import SettingsService
 
 
@@ -42,6 +43,8 @@ class SettingsModelConfigProvider:
             model=settings.embedding.model,
             api_key=settings.embedding.api_key,
             dimension=settings.embedding.dimension,
+            protocol=_protocol_value(settings.embedding.protocol),
+            api_version=settings.embedding.api_version,
         )
         llm = None
         if "llm" not in missing:
@@ -50,5 +53,14 @@ class SettingsModelConfigProvider:
                 base_url=settings.llm.base_url,
                 model=settings.llm.model,
                 api_key=settings.llm.api_key,
+                protocol=_protocol_value(settings.llm.protocol),
+                api_version=settings.llm.api_version,
             )
         return ModelConfigSnapshot(embedding=embedding, llm=llm)
+
+
+def _protocol_value(protocol: ModelProtocol | str | None) -> str:
+    """把配置中的协议转换为客户端需要的字符串值。"""
+    if protocol is None:
+        return ModelProtocol.OPENAI_COMPATIBLE.value
+    return ModelProtocol(protocol).value

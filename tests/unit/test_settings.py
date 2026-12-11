@@ -185,9 +185,9 @@ def test_incomplete_error_does_not_expose_secret(client: TestClient) -> None:
 
 
 def test_invalid_provider_and_base_url_are_rejected(client: TestClient) -> None:
-    """provider 与 Base URL 的既有 Schema 校验保持不变。"""
+    """非法的 provider 字符与 Base URL 协议仍被拒绝。"""
     payload = _payload("sk-test")
-    payload["embedding"]["provider"] = ""
+    payload["embedding"]["provider"] = "bad provider"
     response = client.put("/api/v1/settings", json=payload)
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "VALIDATION_ERROR"
@@ -195,6 +195,87 @@ def test_invalid_provider_and_base_url_are_rejected(client: TestClient) -> None:
     payload = _payload("sk-test")
     payload["llm"]["base_url"] = "ftp://api.example.com/v1"
     response = client.put("/api/v1/settings", json=payload)
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_empty_provider_is_saved_as_protocol_value(
+    client: TestClient,
+    paths: AppPaths,
+) -> None:
+    """供应商留空可保存，落盘时补齐为协议值。"""
+    payload = _payload("sk-test")
+    payload["embedding"]["provider"] = ""
+    payload["llm"]["provider"] = ""
+
+    response = client.put("/api/v1/settings", json=payload)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["embedding"]["protocol"] == "openai_compatible"
+    assert body["llm"]["protocol"] == "openai_compatible"
+    config_text = paths.config_file.read_text(encoding="utf-8")
+    assert "protocol: openai_compatible" in config_text
+
+
+def test_protocol_is_persisted(client: TestClient, paths: AppPaths) -> None:
+    """显式选择的协议写入配置文件并在读取时返回。"""
+    payload = _payload("sk-test")
+    payload["embedding"].update(
+        protocol="dashscope_native",
+        provider="aliyun",
+        base_url="https://dashscope.aliyuncs.com/api/v1",
+        model="qwen3.7-text-embedding",
+    )
+
+    response = client.put("/api/v1/settings", json=payload)
+
+    assert response.status_code == 200
+    assert response.json()["embedding"]["protocol"] == "dashscope_native"
+    config_text = paths.config_file.read_text(encoding="utf-8")
+    assert "protocol: dashscope_native" in config_text
+    assert "provider: aliyun" in config_text
+
+
+def test_legacy_payload_without_protocol_is_inferred(client: TestClient) -> None:
+    """请求省略 protocol 时按 provider 推断。"""
+    payload = _payload("sk-test")
+    payload["llm"]["provider"] = "cohere"
+    payload["llm"]["base_url"] = "https://api.cohere.com"
+
+    response = client.put("/api/v1/settings", json=payload)
+
+    assert response.status_code == 200
+    assert response.json()["llm"]["protocol"] == "cohere_native"
+
+
+def test_azure_requires_api_version(client: TestClient) -> None:
+    """Azure OpenAI 缺少 API 版本时拒绝保存。"""
+    payload = _payload("sk-test")
+    payload["llm"].update(
+        protocol="azure_openai",
+        base_url="https://res.openai.azure.com",
+        model="deployment",
+    )
+
+    response = client.put("/api/v1/settings", json=payload)
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_anthropic_embedding_is_rejected(client: TestClient) -> None:
+    """Embedding 选择 Anthropic 时拒绝保存。"""
+    payload = _payload("sk-test")
+    payload["embedding"].update(
+        protocol="anthropic",
+        provider="anthropic",
+        base_url="https://api.anthropic.com",
+        model="claude",
+    )
+
+    response = client.put("/api/v1/settings", json=payload)
+
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "VALIDATION_ERROR"
 

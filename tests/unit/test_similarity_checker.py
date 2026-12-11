@@ -2,34 +2,61 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
+from collections.abc import Sequence
 from typing import Any
 
-from klg_agent.agent.similarity_checker import OpenAISimilarityChecker
+from klg_agent.agent.similarity_checker import ProtocolSimilarityChecker
 from klg_agent.domain.document import ServiceConfig
 from klg_agent.domain.importing import SimilarityDocument
+from klg_agent.domain.model_failures import ModelCallError, ModelFailureCategory
+from klg_agent.ports.model_clients import ChatResult
 
 
-class _FakeCompletions:
-    """返回预置内容的 Chat Completions 替身。"""
+class _FakeChatClient:
+    """返回预置文本或异常的对话客户端替身。"""
 
-    def __init__(self, content: str) -> None:
-        self.content = content
+    def __init__(self, text: str = "", error: Exception | None = None) -> None:
+        self.text = text
+        self.error = error
         self.calls = 0
+        self.closed = 0
+        self.messages: list[dict[str, str]] = []
+        self.max_tokens = 0
 
-    async def create(self, **kwargs: Any) -> Any:
-        """模拟 SDK 响应。"""
+    async def complete(
+        self,
+        messages: Sequence[dict[str, str]],
+        *,
+        max_tokens: int = 256,
+    ) -> ChatResult:
+        """记录请求并返回预设结果。"""
         self.calls += 1
-        return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content=self.content))]
-        )
+        self.messages = list(messages)
+        self.max_tokens = max_tokens
+        if self.error is not None:
+            raise self.error
+        return ChatResult(text=self.text, empty=not self.text.strip())
+
+    async def close(self) -> None:
+        """记录关闭次数。"""
+        self.closed += 1
 
 
-class _FakeClient:
-    """带 chat.completions 的客户端替身。"""
+class _FakeFactory:
+    """返回固定对话客户端的工厂替身。"""
 
-    def __init__(self, completions: _FakeCompletions) -> None:
-        self.chat = SimpleNamespace(completions=completions)
+    def __init__(self, client: _FakeChatClient) -> None:
+        self._client = client
+        self.configs: list[ServiceConfig] = []
+
+    def chat(self, config: ServiceConfig) -> _FakeChatClient:
+        """记录配置并返回客户端。"""
+        self.configs.append(config)
+        return self._client
+
+    def embedding(self, config: ServiceConfig) -> Any:  # pragma: no cover - 不使用
+        """本测试不创建 Embedding 客户端。"""
+        raise AssertionError("不应创建 Embedding 客户端")
 
 
 def _config() -> ServiceConfig:
@@ -64,8 +91,8 @@ async def test_matches_are_filtered_and_limited() -> None:
   {"document_id": "d", "reason": "相似", "confidence": "low"}
 ]}
 ```"""
-    fake = _FakeCompletions(content)
-    checker = OpenAISimilarityChecker(_config(), client=_FakeClient(fake))
+    client = _FakeChatClient(text=content)
+    checker = ProtocolSimilarityChecker(_config(), _FakeFactory(client))
 
     result = await checker.check(
         SimilarityDocument("new", "新文档", 1, [], "摘要"),
@@ -74,14 +101,16 @@ async def test_matches_are_filtered_and_limited() -> None:
 
     assert result.status == "completed"
     assert [match.document_id for match in result.matches] == ["b", "a", "c"]
-    assert fake.calls == 1
+    assert client.calls == 1
+    assert client.closed == 1
+    assert client.messages[0]["role"] == "system"
+    assert client.max_tokens > 0
 
 
 async def test_invalid_json_degrades_to_failed() -> None:
     """不可解析响应返回 failed 与降级说明，不抛异常。"""
-    checker = OpenAISimilarityChecker(
-        _config(), client=_FakeClient(_FakeCompletions("不是 JSON"))
-    )
+    client = _FakeChatClient(text="不是 JSON")
+    checker = ProtocolSimilarityChecker(_config(), _FakeFactory(client))
 
     result = await checker.check(
         SimilarityDocument("new", "新文档", 1, [], "摘要"),
@@ -91,12 +120,42 @@ async def test_invalid_json_degrades_to_failed() -> None:
     assert result.status == "failed"
     assert result.matches == []
     assert result.note and "相似文档检查未完成" in result.note
+    assert client.closed == 1
+
+
+async def test_model_failure_degrades_to_failed() -> None:
+    """协议客户端失败时降级放行，状态为 failed。"""
+    client = _FakeChatClient(
+        error=ModelCallError(ModelFailureCategory.UNREACHABLE)
+    )
+    checker = ProtocolSimilarityChecker(_config(), _FakeFactory(client))
+
+    result = await checker.check(
+        SimilarityDocument("new", "新文档", 1, [], "摘要"),
+        [_candidate("a")],
+    )
+
+    assert result.status == "failed"
+    assert client.closed == 1
+
+
+async def test_empty_content_degrades_to_failed() -> None:
+    """空文本视为解析失败并降级。"""
+    client = _FakeChatClient(text="")
+    checker = ProtocolSimilarityChecker(_config(), _FakeFactory(client))
+
+    result = await checker.check(
+        SimilarityDocument("new", "新文档", 1, [], "摘要"),
+        [_candidate("a")],
+    )
+
+    assert result.status == "failed"
 
 
 async def test_no_candidates_skips_model_call() -> None:
     """没有候选文档时不调用模型。"""
-    fake = _FakeCompletions('{"matches": []}')
-    checker = OpenAISimilarityChecker(_config(), client=_FakeClient(fake))
+    client = _FakeChatClient(text='{"matches": []}')
+    checker = ProtocolSimilarityChecker(_config(), _FakeFactory(client))
 
     result = await checker.check(
         SimilarityDocument("new", "新文档", 1, [], "摘要"),
@@ -105,4 +164,4 @@ async def test_no_candidates_skips_model_call() -> None:
 
     assert result.status == "completed"
     assert result.matches == []
-    assert fake.calls == 0
+    assert client.calls == 0

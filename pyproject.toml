@@ -16,6 +16,7 @@ dependencies = [
     "pymupdf>=1.24.0,<2.0.0",
     "qdrant-client>=1.12.0",
     "openai>=1.60.0",
+    "httpx>=0.28.0",
     "tiktoken>=0.8.0",
 ]
 
@@ -33,7 +34,6 @@ evaluation = ["ragas>=0.2.0"]
 
 [dependency-groups]
 dev = [
-    "httpx>=0.28.0",
     "import-linter>=2.1",
     "mypy>=1.13.0",
     "pytest>=8.3.0",

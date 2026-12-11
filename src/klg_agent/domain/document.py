@@ -237,6 +237,8 @@ class ServiceConfig:
     model: str
     api_key: str
     dimension: int | None = None
+    protocol: str = "openai_compatible"
+    api_version: str = ""
 
 
 @dataclass(frozen=True)

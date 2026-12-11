@@ -221,35 +221,35 @@ function handleValidationError(message: string | null) {
       </p>
 
       <ol class="flex items-center gap-2" aria-label="配置步骤">
-        <li
-          v-for="(step, index) in SETTINGS_STEPS"
-          :key="step.key"
-          class="flex min-w-0 flex-1 items-center gap-2"
-          :aria-current="step.key === activeStep ? 'step' : undefined"
-        >
-          <span
-            class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold transition-colors"
-            :class="stepCircleClass(index)"
+        <template v-for="(step, index) in SETTINGS_STEPS" :key="step.key">
+          <li
+            class="flex min-w-0 items-center gap-2"
+            :aria-current="step.key === activeStep ? 'step' : undefined"
           >
-            <i
-              v-if="index < activeIndex"
-              class="h-icon-all-check-circle text-base"
-              aria-hidden="true"
-            ></i>
-            <template v-else>{{ index + 1 }}</template>
-          </span>
-          <span
-            class="truncate text-xs font-medium transition-colors"
-            :class="stepLabelClass(index)"
-          >
-            {{ step.label }}
-          </span>
-          <span
+            <span
+              class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold transition-colors"
+              :class="stepCircleClass(index)"
+            >
+              <i
+                v-if="index < activeIndex"
+                class="h-icon-all-check text-sm"
+                aria-hidden="true"
+              ></i>
+              <template v-else>{{ index + 1 }}</template>
+            </span>
+            <span
+              class="truncate text-xs font-medium transition-colors"
+              :class="stepLabelClass(index)"
+            >
+              {{ step.label }}
+            </span>
+          </li>
+          <li
             v-if="index < SETTINGS_STEPS.length - 1"
             class="h-px min-w-4 flex-1 bg-ink-200"
             aria-hidden="true"
-          ></span>
-        </li>
+          ></li>
+        </template>
       </ol>
 
       <SettingsForm

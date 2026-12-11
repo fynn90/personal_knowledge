@@ -2,20 +2,25 @@
  * 模型配置 API 类型与调用。
  */
 
+import type { ModelProtocol } from './connectivity'
 import { apiFetch } from './client'
 
 export interface EmbeddingSettings {
+  protocol: ModelProtocol
   provider: string
   base_url: string
   model: string
   dimension: number
+  api_version: string
   api_key_configured: boolean
 }
 
 export interface LLMSettings {
+  protocol: ModelProtocol
   provider: string
   base_url: string
   model: string
+  api_version: string
   api_key_configured: boolean
 }
 
@@ -25,17 +30,21 @@ export interface Settings {
 }
 
 export interface EmbeddingUpdate {
+  protocol: ModelProtocol
   provider: string
   base_url: string
   model: string
   dimension: number
+  api_version: string
   api_key?: string
 }
 
 export interface LLMUpdate {
+  protocol: ModelProtocol
   provider: string
   base_url: string
   model: string
+  api_version: string
   api_key?: string
 }
 

@@ -203,6 +203,76 @@
   }
 }
 
+/* 下拉弹层：轻微淡入上移，避免突然出现 */
+@keyframes select-content-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.select-content[data-state='open'] {
+  animation: select-content-in 120ms ease-out;
+}
+
+/* 弹层宽度跟随触发器；变量缺失时给出合理下限 */
+.select-content {
+  min-width: var(--reka-select-trigger-width, 12rem);
+}
+
+/* 结果胶囊文案淡入淡出：150ms，符合“不超过 200ms”要求 */
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 150ms ease;
+}
+
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
+
+/* 测试失败区域与错误详情展开：高度过渡，避免弹窗跳动 */
+.collapse-enter-active,
+.collapse-leave-active {
+  overflow: hidden;
+  transition:
+    max-height 180ms ease,
+    opacity 160ms ease;
+}
+
+.collapse-enter-from,
+.collapse-leave-to {
+  max-height: 0;
+  opacity: 0;
+}
+
+.collapse-enter-to,
+.collapse-leave-from {
+  max-height: 12rem;
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .collapse-enter-active,
+  .collapse-leave-active,
+  .fade-enter-active,
+  .fade-leave-active,
+  .connectivity-capsule,
+  .select-content {
+    transition-duration: 1ms !important;
+    animation: none !important;
+  }
+
+  /* 关闭胶囊文字的缩放/位移动画，只保留状态文字更新 */
+  .connectivity-capsule * {
+    transform: none !important;
+  }
+}
+
 @layer components {
   .input {
     @apply w-full rounded-lg border border-ink-300 bg-white px-3 py-2 text-sm text-ink-900 shadow-[inset_0_1px_2px_rgb(18_42_49/0.03)] outline-none transition placeholder:text-ink-400 hover:border-ink-400 focus:border-brand-500 focus:ring-2 focus:ring-brand-100;

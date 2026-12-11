@@ -8,11 +8,23 @@ import tempfile
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from klg_agent.core.errors import ConfigError
 from klg_agent.core.paths import AppPaths
 from klg_agent.core.security import is_secret_configured
+from klg_agent.domain.model_protocols import (
+    ModelProtocol,
+    extract_api_version,
+    infer_protocol,
+)
 
 _PROVIDER_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
 _URL_PREFIXES = ("http://", "https://")
@@ -40,18 +52,34 @@ class ModelServiceSettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    provider: str = "openai_compatible"
+    # 协议决定调用方式；旧配置缺失时按 provider/base_url 推断。
+    protocol: ModelProtocol | None = None
+    # 供应商仅作展示标签，可为空；空值在迁移时写入协议值。
+    provider: str = ""
     base_url: str = "https://api.openai.com/v1"
     model: str = ""
     # 密钥不参与 repr，避免被日志或错误信息意外打印。
     api_key: str = Field(default="", repr=False)
+    # 仅 Azure OpenAI 使用。
+    api_version: str = ""
+
+    @model_validator(mode="after")
+    def _migrate_legacy(self) -> ModelServiceSettings:
+        """补全旧配置的协议、API 版本与供应商标识。"""
+        if self.protocol is None:
+            self.protocol = infer_protocol(self.provider, self.base_url)
+        if self.protocol is ModelProtocol.AZURE_OPENAI and not self.api_version:
+            self.api_version = extract_api_version(self.base_url)
+        if not self.provider.strip():
+            self.provider = self.protocol.value
+        return self
 
     @field_validator("provider")
     @classmethod
     def _validate_provider(cls, value: str) -> str:
-        """校验供应商标识只包含安全字符。"""
+        """校验供应商标识：允许为空，非空时只包含安全字符。"""
         normalized = value.strip()
-        if not _PROVIDER_PATTERN.fullmatch(normalized):
+        if normalized and not _PROVIDER_PATTERN.fullmatch(normalized):
             raise ValueError("供应商只能包含字母、数字、下划线或中划线")
         return normalized
 
@@ -64,10 +92,10 @@ class ModelServiceSettings(BaseModel):
             raise ValueError("Base URL 必须以 http:// 或 https:// 开头")
         return normalized
 
-    @field_validator("model", "api_key")
+    @field_validator("model", "api_key", "api_version")
     @classmethod
     def _strip_text(cls, value: str) -> str:
-        """去除模型名与密钥首尾空白。"""
+        """去除模型名、密钥与 API 版本首尾空白。"""
         return value.strip()
 
 
@@ -75,6 +103,13 @@ class EmbeddingSettings(ModelServiceSettings):
     """Embedding 服务配置；dimension 必须与模型输出维度一致。"""
 
     dimension: int = Field(default=1536, ge=1, le=65536)
+
+    @model_validator(mode="after")
+    def _reject_chat_only_protocol(self) -> EmbeddingSettings:
+        """Anthropic 没有向量接口，不允许用于 Embedding。"""
+        if self.protocol is ModelProtocol.ANTHROPIC:
+            raise ValueError("Anthropic 不支持 Embedding，请选择其他协议")
+        return self
 
 
 class LLMSettings(ModelServiceSettings):
@@ -95,7 +130,8 @@ class Settings(BaseModel):
 
         Returns:
             dict[str, list[str]]: 服务名到缺失字段列表的映射；全部完整时为空字典。
-                字段顺序固定为 base_url、model、api_key，且不包含任何密钥值。
+                字段顺序固定为 base_url、model、api_key，Azure 额外追加
+                api_version，且不包含任何密钥值。
         """
         missing: dict[str, list[str]] = {}
         services: tuple[tuple[str, ModelServiceSettings], ...] = (
@@ -110,6 +146,11 @@ class Settings(BaseModel):
                 fields.append("model")
             if not is_secret_configured(service.api_key):
                 fields.append("api_key")
+            if (
+                service.protocol is ModelProtocol.AZURE_OPENAI
+                and not service.api_version.strip()
+            ):
+                fields.append("api_version")
             if fields:
                 missing[name] = fields
         return missing

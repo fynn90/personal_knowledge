@@ -25,6 +25,8 @@ from klg_agent.domain.importing import (
     SimilarityResult,
     import_failure,
 )
+from klg_agent.domain.model_failures import ModelCallError
+from klg_agent.ports.model_clients import ChatResult
 
 
 def seed_settings(
@@ -144,6 +146,59 @@ class FakeSimilarityCheckerFactory:
         return SimilarityResult(
             matches=list(self.matches), status=self.status, note=self.note
         )
+
+
+class FakeModelClientFactory:
+    """协议客户端工厂替身：记录配置，返回确定性向量或对话结果。
+
+    同时实现 ``EmbeddingClient`` 与 ``ChatClient``，降低测试装配复杂度。
+    """
+
+    def __init__(self) -> None:
+        self.embedding_configs: list[ServiceConfig] = []
+        self.chat_configs: list[ServiceConfig] = []
+        self.embedding_error: ModelCallError | None = None
+        # 设置后返回固定维度，用于构造维度不一致场景。
+        self.embedding_dimension: int | None = None
+        self.chat_result = ChatResult(text="你好", empty=False)
+        self.chat_error: ModelCallError | None = None
+        self.closed = 0
+
+    def embedding(self, config: ServiceConfig) -> FakeModelClientFactory:
+        """记录 Embedding 配置并返回自身。"""
+        self.embedding_configs.append(config)
+        return self
+
+    def chat(self, config: ServiceConfig) -> FakeModelClientFactory:
+        """记录 Chat 配置并返回自身。"""
+        self.chat_configs.append(config)
+        return self
+
+    async def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        """按配置维度生成确定性向量，或抛出预设异常。"""
+        if self.embedding_error is not None:
+            raise self.embedding_error
+        dimension = (
+            self.embedding_dimension
+            or self.embedding_configs[-1].dimension
+            or 8
+        )
+        return [[0.5] * dimension for _ in texts]
+
+    async def complete(
+        self,
+        messages: Sequence[dict[str, str]],
+        *,
+        max_tokens: int = 256,
+    ) -> ChatResult:
+        """返回预设对话结果，或抛出预设异常。"""
+        if self.chat_error is not None:
+            raise self.chat_error
+        return self.chat_result
+
+    async def close(self) -> None:
+        """记录关闭次数。"""
+        self.closed += 1
 
 
 def run_async(client: TestClient, func: Callable[..., Any], *args: Any) -> Any:
